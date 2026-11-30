@@ -1,47 +1,48 @@
 """
-pipeline.py — DeltaSAT analysis orchestrator (gbm-toolkit edition).
+pipeline.py — DeltaSAT analysis orchestrator (no-GEE, polygon-ROI edition).
 
-The demo runs **one** analysis — *Intertidal extent & elevation* — using
-the ``gbm_delta`` toolkit modules. No user uploads: imagery comes from
-the Landsat collections on Google Earth Engine (imported and initialised
-automatically when a job starts), water levels come from the GitHub
-hydro-morphological database of the Meghna estuary
-(NTahsin/Ganges-Brahmaputra-Meghna-Hydro-morpho, folder ``meghna estuary``)
-via demo/hydro.py.
+Imagery and water levels come from the GitHub hydro-morphological database
+(demo/geodata.py, demo/hydro.py); nothing is uploaded and no Earth Engine
+account is needed. Every analysis is clipped to the user's polygon ROI.
 
-Toolkit resolution (env ``TOOLKIT_DIR`` → sibling ``../gbm-toolkit`` →
-sibling ``../gbm-delta-toolkit`` → installed ``gbm_delta``).
+Processing chain (shared by all analyses, run once per job)
+----------------------------------------------------------
+  1. Water mask   Otsu threshold of the chosen water index, per scene
+                  (scenes rejected when < minValidFrac of the ROI is valid or
+                  the index histogram is not bimodal: Ashman's D of a
+                  2-component Gaussian mixture < minAshmanD)  -> 01_water_mask/
+  2. River mask   connected components + shape filter (RiverFromGeotiff),
+                  then cloud/outside-ROI pixels restored as no-data
+                                                       -> 03_river_mask/
+  3. Intertidal   per season-year water frequency f = N_wet / N_valid of the
+                  river masks: land f <= freqLow, river f >= freqHigh,
+                  intertidal in between, and connected to the permanent river;
+                  pixels with N_valid < minScenes are no-data -> 04_intertidal/
+Then, from the yearly maps:
+  lifespan   annual P(I->I) and lifespan 1/(1 - P_II)  (morphodynamics.lifespan_v2)
+  migration  channel banks from the yearly maps, EDT migration rate between
+             consecutive classified years             (channel.metrics.compute_migration)
+  tide       tide-range coverage: water level at each image's acquisition time
+             vs. the full range measured by the field tide gauges
+             (Bishop-Taylor et al. 2019 spread / low- and high-tide offsets)
 
-Toolkit APIs used (signatures verified against v0.3.0):
+Season (spec["season"]): "dry" (default) uses Nov-Apr scenes and labels each
+dry season by the year it ends in (Nov 1995-Apr 1996 = 1996), so the
+pre- and post-monsoon dry seasons are never merged; "all" uses calendar years.
 
-  gbm_delta.gee.rivermap.process_landsat_collection(
-      start_date, end_date, roi, satellite, threshold_method, ...)
-      → per-scene river_mask ImageCollection (MNDWI+AWEI fusion → MMSI →
-        adaptive Otsu → post-processing, all server-side)
-  gbm_delta.extraction.river_mask.RiverFromGeotiff(
-      input_dir, output_dir, min_area_px, elongation, ...)
-  gbm_delta.extraction.intertidal_detector.IntertidalDetector(
-      river_dir, output_dir, si_dir=None, min_scenes=2, ...)
-  gbm_delta.morphodynamics.lifespan_legacy.LifespanCalculator(
-      classified_dir, output_dir, pixel_size_m=30)
-  gbm_delta.water_levels.datums.MHSWMLSWAnalyser(wl_csv, output_dir, ...)
-      → mhsw_mlsw_results.csv (tidal datums per station/year/season)
-  gbm_delta.water_levels.surface_profiler.RiverSurfaceProfiler(
-      geotiff_dir, wl_series, station_coords, output_dir, *, crs_wl, ...)
-  gbm_delta.morphodynamics.elevation_v3.IntertidalElevationProcessor(
-      wse_dir, datums_csv, station_coords, output_dir, *, crs_wl, years)
-  gbm_delta.morphodynamics.lifespan_markov.IntertidalLifespanAnalyser(
-      output_dir, years=None, elev_method="bt", ...)
-
-Execution modes (env ``MOCK_MODE``):
-  "1"        → always MOCK   (placeholder PNGs, no GEE / no heavy deps)
-  "0"        → always live   (job fails hard without EE credentials)
-  unset/"auto" → try to import + initialise Earth Engine at job start;
-                 live when it succeeds, MOCK with a log note otherwise.
+Toolkit resolution: env TOOLKIT_DIR -> ../gbm-delta-toolkit -> ../gbm-toolkit
+-> installed gbm_delta. MOCK_MODE: "1" placeholders, "0" force live,
+"auto" live when the toolkit imports.
 """
 from __future__ import annotations
 
+import csv
+import datetime as dt
+import json
+import math
 import os
+import re
+import shutil
 import sys
 import traceback
 from pathlib import Path
@@ -50,31 +51,29 @@ from types import SimpleNamespace
 TOOLKIT_DIR = os.getenv("TOOLKIT_DIR", "")
 WORK_ROOT = Path(os.getenv("WORK_DIR", "./_jobs")).resolve()
 
+# Defaults: one place, mirrored in toolkit.html (Advanced settings).
+DEFAULTS = dict(
+    index="fused", threshold="otsu", season="dry",
+    minValidFrac=0.5,        # BoR D6: >= 50 % of the ROI valid, else skip scene
+    minAshmanD=1.0,          # reject non-bimodal scenes (companion research)
+    minComponentPx=56, elongation=20.0,
+    minScenes=2,             # min valid observations per pixel and season-year
+    freqLow=0.05, freqHigh=0.95,
+    connectedOnly=True,      # intertidal must connect to the permanent river
+    bankType="channel",      # "channel": permanent-river edge; "shore": land/wet edge
+    overpassUTC="04:05",     # nominal Landsat scene-centre time over the estuary
+    timeUncertMin=30,        # +/- window used when the nominal time is assumed
+    gaugeUtcOffsetH=6.0,     # gauge clock = Bangladesh Standard Time (UTC+6)
+    maxGaugeGapMin=180,      # max gap between gauge readings used (2-hourly logs)
+    minSpread=0.5,           # spread below this = inadequate tidal sampling
+)
+DRY_MONTHS = {11, 12, 1, 2, 3, 4}
+LAND, RIVER, INTERTIDAL, NODATA = 0, 1, 2, 255
 
-# --------------------------------------------------------------------------- #
-# mode resolution (auto-import Earth Engine when a job starts)
-# --------------------------------------------------------------------------- #
-def _ee_ready(log) -> bool:
-    """Import and initialise the Earth Engine Python API once."""
-    try:
-        import gee                                   # demo helper
-        gee.init_ee()
-        log("Earth Engine Python API imported and initialised ✓")
-        return True
-    except Exception as exc:
-        log(f"Earth Engine unavailable ({exc.__class__.__name__}: {exc})")
-        return False
 
-
-def resolve_mode(log) -> str:
-    """mock | live — per job, from MOCK_MODE (default: auto-probe EE)."""
-    forced = os.getenv("MOCK_MODE", "auto").strip().lower()
-    if forced == "1":
-        return "mock"
-    if forced == "0":
-        _ee_ready(log)          # fail fast / show the exact error
-        return "live"
-    return "live" if _ee_ready(log) else "mock"
+def _p(spec, key):
+    v = spec.get(key)
+    return DEFAULTS[key] if v in (None, "") else v
 
 
 # --------------------------------------------------------------------------- #
@@ -82,12 +81,9 @@ def resolve_mode(log) -> str:
 # --------------------------------------------------------------------------- #
 def _toolkit_candidates() -> list[Path]:
     here = Path(__file__).resolve().parent
-    cands = []
-    if TOOLKIT_DIR:
-        cands.append(Path(TOOLKIT_DIR))
-    cands += [here.parent / "gbm-toolkit",           # repo layout
-              here.parent / "gbm-delta-toolkit",     # older folder name
-              here / "gbm-toolkit"]                  # inside demo/
+    cands = [Path(TOOLKIT_DIR)] if TOOLKIT_DIR else []
+    cands += [here.parent / "gbm-delta-toolkit", here.parent / "gbm-toolkit",
+              here / "gbm-delta-toolkit"]
     return [c for c in cands if (c / "gbm_delta" / "__init__.py").exists()]
 
 
@@ -95,273 +91,930 @@ _API = None
 
 
 def _api() -> SimpleNamespace:
-    """Import the toolkit once; return a namespace of verified symbols."""
+    """Import the toolkit once; return the functions this pipeline uses."""
     global _API
     if _API is not None:
         return _API
-
     tried = [str(c) for c in _toolkit_candidates()]
-    for c in _toolkit_candidates():                       # sibling first
-        p = str(c)
-        if p not in sys.path:
-            sys.path.insert(0, p)
-
+    for c in tried:
+        if c not in sys.path:
+            sys.path.insert(0, c)
     try:
         import gbm_delta
-        from gbm_delta.extraction.intertidal_detector import IntertidalDetector
+        from skimage.filters import threshold_otsu
         from gbm_delta.extraction.river_mask import RiverFromGeotiff
-        from gbm_delta.morphodynamics.lifespan_legacy import LifespanCalculator
-        from gbm_delta.morphodynamics.elevation_v3 import IntertidalElevationProcessor
-        from gbm_delta.morphodynamics.lifespan_markov import IntertidalLifespanAnalyser
-        from gbm_delta.water_levels.surface_profiler import RiverSurfaceProfiler
-        from gbm_delta.water_levels.datums import MHSWMLSWAnalyser
-        from gbm_delta.gee import rivermap
-
+        from gbm_delta.morphodynamics.lifespan_v2 import Config, run_analysis
+        from gbm_delta.channel.metrics import compute_migration
         _API = SimpleNamespace(
             source=f"gbm_delta {getattr(gbm_delta, '__version__', '?')} "
                    f"({', '.join(tried) or 'installed'})",
-            IntertidalDetector=IntertidalDetector,
+            threshold_otsu=threshold_otsu,
             RiverFromGeotiff=RiverFromGeotiff,
-            LifespanCalculator=LifespanCalculator,
-            IntertidalElevationProcessor=IntertidalElevationProcessor,
-            IntertidalLifespanAnalyser=IntertidalLifespanAnalyser,
-            RiverSurfaceProfiler=RiverSurfaceProfiler,
-            MHSWMLSWAnalyser=MHSWMLSWAnalyser,
-            rivermap=rivermap,
-        )
+            lifespan_Config=Config, lifespan_run=run_analysis,
+            compute_migration=compute_migration)
         return _API
     except ImportError as exc:
         raise RuntimeError(
-            f"gbm-toolkit not importable (looked in: {tried or 'sys.path'}; "
-            f"last error: {exc}). Set TOOLKIT_DIR or place the gbm-toolkit "
-            "folder next to demo/, or `pip install -e /path/to/gbm-toolkit`. "
-            "All toolkit dependencies (numpy/pandas/rasterio/…) must be "
-            "installed for live runs."
-        ) from exc
+            f"gbm-delta-toolkit not importable (looked in: {tried or 'sys.path'};"
+            f" last error: {exc}). Set TOOLKIT_DIR or place gbm-delta-toolkit "
+            "next to demo/, and install its dependencies.") from exc
+
+
+def toolkit_available() -> bool:
+    try:
+        _api()
+        return True
+    except Exception:
+        return False
+
+
+def resolve_mode(log) -> str:
+    forced = os.getenv("MOCK_MODE", "auto").strip().lower()
+    if forced == "1":
+        return "mock"
+    if forced == "0":
+        _api()
+        return "live"
+    try:
+        _api()
+        return "live"
+    except Exception as exc:
+        log(f"gbm_delta toolkit unavailable ({exc}) — running in MOCK mode")
+        return "mock"
 
 
 # --------------------------------------------------------------------------- #
-# helpers
+# workspace + small helpers
 # --------------------------------------------------------------------------- #
 def workspace(job_id: str) -> Path:
     d = WORK_ROOT / job_id
-    for sub in ("00_mndwi", "03_river", "04_intertidal", "04b_lifespan",
-                "04c_elevation", "04d_datums", "07_profile", "out"):
+    for sub in ("01_index", "01_water_mask", "02_staged", "03_river_raw",
+                "03_river_mask", "04_intertidal", "05_lifespan",
+                "06_channel", "07_tide", "out"):
         (d / sub).mkdir(parents=True, exist_ok=True)
     return d
 
 
-def _collect(out_dir: Path, exts=(".png", ".pdf", ".csv", ".tif")) -> list[str]:
-    files = []
-    for e in exts:
-        files += [str(p) for p in out_dir.rglob(f"*{e}")]
-    return sorted(files)
+def _collect(out_dir: Path, exts=(".png", ".csv", ".tif")) -> list[str]:
+    return sorted(str(p) for e in exts for p in out_dir.rglob(f"*{e}"))
 
 
 def _placeholder_png(path: Path, title: str, subtitle: str = "") -> None:
-    """Tidal-Earth themed placeholder so the UI has something to render in MOCK mode."""
     try:
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(16, 9), dpi=60)
-        fig.patch.set_facecolor("#f5f0e6")
-        ax.set_facecolor("#f5f0e6")
-        ax.axis("off")
-        ax.text(0.5, 0.56, title, ha="center", va="center",
-                fontsize=30, color="#2f3b3a", family="sans-serif", weight="bold")
-        ax.text(0.5, 0.42, subtitle or "MOCK output — connect GEE + gbm-toolkit for real results",
-                ha="center", va="center", fontsize=15, color="#5f7b86", family="sans-serif")
-        fig.savefig(path, bbox_inches="tight", facecolor=fig.get_facecolor())
-        plt.close(fig)
+        fig.patch.set_facecolor("#f5f0e6"); ax.axis("off")
+        ax.text(.5, .56, title, ha="center", fontsize=30, color="#2f3b3a",
+                weight="bold")
+        ax.text(.5, .42, subtitle or "MOCK output — install the gbm_delta "
+                "toolkit (and its deps) for real results", ha="center",
+                fontsize=15, color="#5f7b86")
+        fig.savefig(path, facecolor=fig.get_facecolor()); plt.close(fig)
     except Exception:
-        path.write_text(f"{title}\n{subtitle}\n")  # last-resort text stub
+        path.write_text(f"{title}\n{subtitle}\n")
+
+
+def _date_of(name: str) -> str:
+    stem = Path(name).stem
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", stem)
+    if m:
+        return m.group(1)
+    m = re.search(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)", stem)
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else stem
+
+
+def _year_of(name: str) -> int:
+    return int(re.search(r"(\d{4})", Path(name).stem).group(1))
+
+
+def _sensor_of(name: str) -> str:
+    m = re.search(r"(L[CTEMO]0\d)_\d{6}_\d{8}", name)
+    return m.group(1) if m else ""
+
+
+def _season_year(date: str, season: str) -> int | None:
+    """Season-year a scene belongs to, or None when outside the season.
+    dry: Nov(Y-1)-Apr(Y) -> Y.  all: calendar year."""
+    y, m = int(date[:4]), int(date[5:7])
+    if season == "dry":
+        if m not in DRY_MONTHS:
+            return None
+        return y + 1 if m >= 11 else y
+    return y
+
+
+def _season_window(year: int, season: str):
+    if season == "dry":
+        return dt.datetime(year - 1, 11, 1), dt.datetime(year, 5, 1)
+    return dt.datetime(year, 1, 1), dt.datetime(year + 1, 1, 1)
+
+
+def _bounds_wgs84(path):
+    try:
+        import rasterio
+        from rasterio.warp import transform_bounds
+        with rasterio.open(path) as src:
+            if src.crs is None:
+                return None
+            b = transform_bounds(src.crs, "EPSG:4326", *src.bounds,
+                                 densify_pts=21)
+        return [[b[1], b[0]], [b[3], b[2]]]
+    except Exception:
+        return None
+
+
+def _pixel_area_m2(profile) -> float:
+    """Pixel area from the raster itself (not from a user-typed pixel size)."""
+    t, crs = profile["transform"], profile.get("crs")
+    if crs is not None and crs.is_geographic:      # degrees -> m at centre lat
+        lat = t.f + t.e * profile["height"] / 2
+        return abs(t.a) * 111320 * math.cos(math.radians(lat)) * abs(t.e) * 110574
+    return abs(t.a * t.e)
 
 
 # --------------------------------------------------------------------------- #
-# GEE export → river masks for the ROI
+# ROI
 # --------------------------------------------------------------------------- #
-def _export_landsat_masks(spec, ws, log):
-    """Per-year river masks for the drawn ROI via the toolkit's GEE module.
+def _clip_raster(src_path, dst_path, geom):
+    """Clip a GeoTIFF to a WGS84 GeoJSON Polygon. Floats -> NaN outside."""
+    import numpy as np
+    import rasterio
+    from rasterio.mask import mask
+    from rasterio.warp import transform_geom
+    with rasterio.open(src_path) as src:
+        g = transform_geom("EPSG:4326", src.crs, geom) if src.crs else geom
+        if np.issubdtype(src.dtypes[0], np.floating):
+            arr, tfm = mask(src, [g], crop=True, filled=False)
+            a = arr[0].filled(np.nan).astype("float32")
+            nd = np.nan
+        else:
+            nd = src.nodata if src.nodata is not None else 255
+            arr, tfm = mask(src, [g], crop=True, filled=True, nodata=nd)
+            a = arr[0]
+        profile = src.profile.copy()
+        profile.update(dtype=a.dtype.name, nodata=nd, transform=tfm,
+                       width=a.shape[1], height=a.shape[0])
+    with rasterio.open(dst_path, "w", **profile) as dst:
+        dst.write(a, 1)
+    return dst_path
 
-    gbm_delta.gee.rivermap.process_landsat_collection fuses MNDWI+AWEI,
-    applies MMSI, adaptive Otsu and post-processing on the server, filtered
-    by bounds. Landsat 5 serves years ≤ 2012, Landsat 8 years ≥ 2013.
-    (Earth Engine is already imported + initialised by resolve_mode().)
-    """
-    import ee
-    import geemap
-    api = _api()
 
-    b = spec["roi"]
-    y0, y1 = spec["years"]
-    y0 = max(int(y0), 1984)
-    y1 = min(int(y1), 2024)
-    geom = ee.Geometry.Rectangle([b["w"], b["s"], b["e"], b["n"]])
-    scale = int(spec.get("scale", 30))
-    method = spec.get("threshold", "otsu")
-    masks_dir = ws / "00_mndwi"
-    masks_dir.mkdir(parents=True, exist_ok=True)
+def _maybe_clip(src_path, dst_path, roi):
+    if roi and roi.get("type") == "Polygon":
+        return _clip_raster(src_path, dst_path, roi)
+    shutil.copy2(src_path, dst_path)
+    return dst_path
 
-    col5 = (api.rivermap.process_landsat_collection(
-        f"{y0}-01-01", f"{min(y1, 2012)}-12-31", roi=geom,
-        satellite="LANDSAT_5", threshold_method=method)
-        if y0 <= 2012 else None)
-    col8 = (api.rivermap.process_landsat_collection(
-        f"{max(y0, 2013)}-01-01", f"{y1}-12-31", roi=geom,
-        satellite="LANDSAT_8", threshold_method=method)
-        if y1 >= 2013 else None)
 
-    for year in range(y0, y1 + 1):
-        parts = []
-        if col5 is not None and year <= 2012:
-            parts.append(col5.filter(ee.Filter.calendarRange(year, year, "year")))
-        if col8 is not None and year >= 2013:
-            parts.append(col8.filter(ee.Filter.calendarRange(year, year, "year")))
-        if not parts:
+def _roi_inside(profile, roi):
+    """Boolean array: pixel centre inside the ROI polygon (all True without ROI)."""
+    import numpy as np
+    shape = (profile["height"], profile["width"])
+    if not (roi and roi.get("type") == "Polygon"):
+        return np.ones(shape, bool)
+    from rasterio.features import geometry_mask
+    from rasterio.warp import transform_geom
+    g = transform_geom("EPSG:4326", profile["crs"], roi) if profile.get("crs") else roi
+    return geometry_mask([g], out_shape=shape, transform=profile["transform"],
+                         invert=True)
+
+
+def _roi_bbox(roi):
+    if not roi or roi.get("type") != "Polygon":
+        return None
+    ring = roi["coordinates"][0]
+    lons, lats = [p[0] for p in ring], [p[1] for p in ring]
+    return {"w": min(lons), "s": min(lats), "e": max(lons), "n": max(lats)}
+
+
+def _read(path):
+    import rasterio
+    with rasterio.open(path) as src:
+        return src.read(1), src.profile.copy()
+
+
+def _write(path, arr, profile, nodata=NODATA):
+    import rasterio
+    p = profile.copy()
+    p.update(dtype=arr.dtype.name, count=1, nodata=nodata, compress="deflate")
+    with rasterio.open(path, "w", **p) as dst:
+        dst.write(arr, 1)
+
+
+# --------------------------------------------------------------------------- #
+# figures
+# --------------------------------------------------------------------------- #
+def _fig(w=8, h=4.4):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(figsize=(w, h), dpi=110)
+    fig.patch.set_facecolor("#f5f0e6")
+    for sp in ("top", "right"):
+        ax.spines[sp].set_visible(False)
+    return plt, fig, ax
+
+
+def _int_years(ax):
+    from matplotlib.ticker import MaxNLocator
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+
+
+def _save(plt, fig, out_png, kind="graph", bounds=None):
+    fig.tight_layout()
+    fig.savefig(out_png, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    d = {"name": Path(out_png).stem.replace("_", " "), "png": str(out_png),
+         "kind": kind}
+    if bounds:
+        d["bounds"] = bounds
+    return d
+
+
+def _extent(b):
+    return [b[0][1], b[1][1], b[0][0], b[1][0]] if b else None
+
+
+def _render_map_png(tif_path, out_png, kind="classified", title=""):
+    """Classified (0/1/2/255) or continuous GeoTIFF -> PNG + Leaflet bounds."""
+    import numpy as np
+    from matplotlib.colors import ListedColormap
+    from matplotlib.patches import Patch
+    arr, _ = _read(tif_path)
+    b = _bounds_wgs84(tif_path)
+    plt, fig, ax = _fig(9.5, 7)
+    if kind == "continuous":
+        v = arr[np.isfinite(arr)]
+        lo, hi = np.nanpercentile(v, [2, 98]) if v.size else (0, 1)
+        cmap = plt.get_cmap("viridis").copy(); cmap.set_bad("#efe9dc")
+        im = ax.imshow(arr.astype(float), cmap=cmap, vmin=lo, vmax=hi,
+                       extent=_extent(b), origin="upper")
+        fig.colorbar(im, ax=ax, fraction=.035, label="Lifespan (years)")
+    else:
+        disp = np.where(arr == NODATA, 3, arr)
+        cols = ["#d9c7a3", "#5F7B86", "#D9A441", "#efe9dc"]
+        ax.imshow(disp, cmap=ListedColormap(cols), vmin=0, vmax=3,
+                  extent=_extent(b), origin="upper", interpolation="nearest")
+        ax.legend(handles=[Patch(color=c, label=l) for c, l in
+                           zip(cols, ["Land", "River (always wet)",
+                                      "Intertidal", "No data"])],
+                  loc="lower right", frameon=True, fontsize=8)
+    ax.set_xlabel("Longitude" if b else "x"); ax.set_ylabel("Latitude" if b else "y")
+    ax.set_title(title or Path(tif_path).name, fontsize=10, color="#5C6664")
+    return _save(plt, fig, out_png, "map", b)
+
+
+def _render_area_png(summary_csv, out_png, season):
+    import pandas as pd
+    df = pd.read_csv(summary_csv).sort_values("year")
+    plt, fig, ax = _fig()
+    for col, c, lab in (("km2_intertidal", "#D9A441", "Intertidal"),
+                        ("km2_river", "#5F7B86", "River (always wet)")):
+        ax.plot(df["year"], df[col], "o-", color=c, label=lab)
+    ax.set_xlabel("Dry season ending in year" if season == "dry" else "Year")
+    ax.set_ylabel("Area (km²)"); ax.grid(alpha=.3); ax.legend(frameon=False)
+    ax.set_title("Intertidal and river area per season", fontsize=11)
+    _int_years(ax)
+    return _save(plt, fig, out_png)
+
+
+def _render_lifespan_png(stats_csv, out_png):
+    import pandas as pd
+    df = pd.read_csv(stats_csv)
+    plt, fig, ax = _fig()
+    ax.errorbar(df["mid_year"], df["lifespan_yr"],
+                xerr=df["gap_yr"] / 2,
+                yerr=[df["lifespan_yr"] - df["lifespan_boot_lo"],
+                      df["lifespan_boot_hi"] - df["lifespan_yr"]],
+                fmt="o", color="#4F772D", capsize=3,
+                label="Lifespan, 95% spatial block bootstrap")
+    ax.set_yscale("log"); ax.grid(alpha=.3, which="both")
+    ax.set_xlabel("Interval (horizontal bar = years compared)")
+    ax.set_ylabel("Lifespan 1/(1 − P_II,annual) [years]")
+    ax.set_title("Intertidal lifespan between classified seasons", fontsize=11)
+    _int_years(ax)
+    ax.legend(frameon=False)
+    return _save(plt, fig, out_png)
+
+
+def _render_migration_png(mig_csv, out_png, bank_label):
+    import pandas as pd
+    df = pd.read_csv(mig_csv)
+    plt, fig, ax = _fig()
+    mid = (df["year_from"] + df["year_to"]) / 2
+    half = (df["year_to"] - df["year_from"]) / 2
+    ax.errorbar(mid, df["mean_m_yr"], xerr=half, fmt="o", color="#C8553D",
+                capsize=3, label="Mean (trimmed at 99th pct)")
+    ax.plot(mid, df["median_m_yr"], "s", color="#5F7B86", label="Median")
+    ax.set_xlabel("Interval (horizontal bar = years compared)")
+    ax.set_ylabel("Bank migration rate (m/yr)"); ax.grid(alpha=.3)
+    ax.set_title(f"Channel migration — {bank_label}", fontsize=11)
+    _int_years(ax)
+    ax.legend(frameon=False)
+    return _save(plt, fig, out_png)
+
+
+def _render_bank_overlay_png(cls_b, bank_a, bank_b, ref_tif, out_png, label):
+    import numpy as np
+    from matplotlib.patches import Patch
+    rgb = lambda h: [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    canvas = np.ones(cls_b.shape + (3,))
+    for val, col in ((LAND, "#efe9dc"), (RIVER, "#d7e2e6"),
+                     (INTERTIDAL, "#f3e6c8"), (NODATA, "#ffffff")):
+        canvas[cls_b == val] = rgb(col)
+    canvas[bank_a.astype(bool)] = rgb("#0B3C5D")
+    canvas[bank_b.astype(bool)] = rgb("#C8553D")
+    b = _bounds_wgs84(ref_tif)
+    plt, fig, ax = _fig(9.5, 7)
+    ax.imshow(canvas, extent=_extent(b), origin="upper", interpolation="nearest")
+    ax.legend(handles=[Patch(color="#0B3C5D", label=f"Banks {label[0]}"),
+                       Patch(color="#C8553D", label=f"Banks {label[1]}")],
+              loc="lower right", fontsize=8)
+    ax.set_title(f"Bank movement {label[0]} → {label[1]}", fontsize=10)
+    return _save(plt, fig, out_png, "map", b)
+
+
+def _render_tide_range_png(img_df, yr_df, station, out_png):
+    """Gauge range per season (grey bar) vs. water level at each image (dots)."""
+    plt, fig, ax = _fig(8.5, 4.6)
+    yr = yr_df[yr_df["station"] == station]
+    ax.bar(yr["year"], yr["gauge_max_m"] - yr["gauge_min_m"], bottom=yr["gauge_min_m"],
+           width=0.8, color="#E3E6E8", edgecolor="#B9C0C4",
+           label="Gauge range in the season (min–max)")
+    im = img_df[(img_df["station"] == station) & img_df["wl_m"].notna()].copy()
+    rank = im.groupby("year").cumcount()
+    size = im.groupby("year")["year"].transform("size")
+    im["year"] = im["year"] + (rank - (size - 1) / 2) * (0.6 / max(int(size.max()), 1))
+    unc = im["wl_early_m"].notna()
+    if unc.any():
+        ax.vlines(im.loc[unc, "year"], im.loc[unc, ["wl_early_m", "wl_late_m"]].min(1),
+                  im.loc[unc, ["wl_early_m", "wl_late_m"]].max(1),
+                  color="#0B3C5D", lw=1, alpha=.5,
+                  label="± timing uncertainty")
+    ax.plot(im["year"], im["wl_m"], "o", ms=5, color="#0B3C5D",
+            label="Water level at image time")
+    ax.set_xlabel("Season (year)"); ax.set_ylabel("Water level (m, gauge datum)")
+    ax.set_title(f"Tides seen by the images — {station}", fontsize=11)
+    _int_years(ax)
+    ax.grid(alpha=.3); ax.legend(frameon=False, fontsize=8, loc="best")
+    return _save(plt, fig, out_png)
+
+
+def _render_tide_spread_png(yr_df, out_png, min_spread):
+    plt, fig, ax = _fig()
+    for st, g in yr_df.groupby("station"):
+        g = g.sort_values("year")
+        ax.plot(g["year"], 100 * g["spread"], "o-", ms=4, label=st)
+    ax.axhline(100 * min_spread, ls="--", color="#C8553D", lw=1)
+    ax.text(ax.get_xlim()[0], 100 * min_spread + 2, f"{100*min_spread:.0f}% adequacy",
+            color="#C8553D", fontsize=8)
+    ax.set_ylim(0, 100); ax.set_xlabel("Season (year)")
+    ax.set_ylabel("Tidal spread covered by images (%)"); ax.grid(alpha=.3)
+    ax.set_title("Share of the gauge tide range seen by the images", fontsize=11)
+    _int_years(ax)
+    ax.legend(frameon=False, fontsize=7, ncol=2)
+    return _save(plt, fig, out_png)
+
+
+# --------------------------------------------------------------------------- #
+# chain step 1 — water masks (Otsu)
+# --------------------------------------------------------------------------- #
+def _gmm_ashman_d(values, thr, iters=200, n_max=200_000):
+    """Bimodality of a scene's index histogram: Ashman's D between the two
+    components of a 2-component Gaussian mixture fitted by EM (initialised at
+    the Otsu split). D from the two Otsu classes themselves is NOT used: it is
+    circular (a single normal split at its mean already gives D = 2.65)."""
+    import numpy as np
+    x = values[np.isfinite(values)]
+    if x.size > n_max:                                   # fixed seed: reproducible
+        x = np.random.default_rng(0).choice(x, n_max, replace=False)
+    lo, hi = x[x <= thr], x[x > thr]
+    if lo.size < 10 or hi.size < 10:
+        return float("nan")
+    w = np.array([lo.size, hi.size], float) / x.size
+    mu = np.array([lo.mean(), hi.mean()])
+    var = np.array([lo.var(), hi.var()]) + 1e-9
+    for _ in range(iters):
+        pdf = w / np.sqrt(2 * np.pi * var) * np.exp(-(x[:, None] - mu) ** 2 / (2 * var))
+        r = pdf / np.maximum(pdf.sum(1, keepdims=True), 1e-300)
+        n = r.sum(0)
+        mu_new = (r * x[:, None]).sum(0) / n
+        var = (r * (x[:, None] - mu_new) ** 2).sum(0) / n + 1e-9
+        w, done, mu = n / x.size, np.allclose(mu, mu_new, atol=1e-6), mu_new
+        if done:
+            break
+    return float(np.sqrt(2) * abs(mu[0] - mu[1]) / np.sqrt(var[0] + var[1]))
+
+
+def _scenes_file(ws):
+    return ws / "01_water_mask" / "scenes.json"
+
+
+def _water_mask_step(spec, ws, log, api):
+    """Per scene: clip -> common grid -> validity check -> Otsu -> Ashman D.
+    Returns the accepted scenes (cached for the rest of the job)."""
+    cache = _scenes_file(ws)
+    if cache.exists():
+        return json.loads(cache.read_text())["accepted"]
+    import numpy as np
+    import geodata
+    from rasterio.warp import reproject, Resampling
+
+    index, season = _p(spec, "index"), _p(spec, "season")
+    roi = spec.get("roi")
+    y0, y1 = (spec.get("years") or [None, None])[:2]
+    # a dry season ending in y0 starts in Nov of y0-1
+    fetch_years = [int(y0) - 1 if (y0 and season == "dry") else y0, y1]
+    files = geodata.fetch(index, log, years=fetch_years)
+    min_valid, min_d = float(_p(spec, "minValidFrac")), float(_p(spec, "minAshmanD"))
+    fixed = str(_p(spec, "threshold"))
+
+    ref, inside, rows, accepted = None, None, [], []
+    for f in sorted(files, key=lambda p: _date_of(p.name)):
+        date = _date_of(f.name)
+        sy = _season_year(date, season)
+        row = dict(date=date, file=f.name, sensor=_sensor_of(f.name),
+                   season_year=sy, accepted=False, reason="", threshold="",
+                   ashman_D="", valid_pct="", water_pct="")
+        if sy is None or (y0 and sy < int(y0)) or (y1 and sy > int(y1)):
+            row["reason"] = "outside season/years"; rows.append(row); continue
+        clipped = _maybe_clip(f, ws / "01_index" / f.name, roi)
+        a, prof = _read(clipped)
+        a = a.astype("float32")
+        if prof.get("nodata") is not None and not np.isnan(prof["nodata"]):
+            a[a == prof["nodata"]] = np.nan
+        if ref is None:                                  # common grid = first scene
+            ref = prof; inside = _roi_inside(ref, roi)
+        elif (prof["transform"], prof["width"], prof["height"]) != \
+                (ref["transform"], ref["width"], ref["height"]):
+            dst = np.full((ref["height"], ref["width"]), np.nan, "float32")
+            reproject(a, dst, src_transform=prof["transform"], src_crs=prof["crs"],
+                      dst_transform=ref["transform"], dst_crs=ref["crs"],
+                      src_nodata=np.nan, dst_nodata=np.nan,
+                      resampling=Resampling.nearest)
+            a = dst
+        valid = np.isfinite(a) & inside
+        vfrac = valid.sum() / max(inside.sum(), 1)
+        row["valid_pct"] = round(100 * vfrac, 1)
+        if vfrac < min_valid:
+            row["reason"] = f"valid pixels {100*vfrac:.0f}% < {100*min_valid:.0f}%"
+            rows.append(row); log(f"  {date}: skipped — {row['reason']}"); continue
+        thr = float(fixed) if fixed not in ("otsu", "auto", "None") \
+            else float(api.threshold_otsu(a[valid], nbins=256))
+        water = valid & (a > thr)
+        d = _gmm_ashman_d(a[valid], thr)
+        row.update(threshold=round(thr, 4), ashman_D=round(float(d), 3),
+                   water_pct=round(100 * water.sum() / valid.sum(), 2))
+        if not np.isfinite(d) or d < min_d:
+            row["reason"] = f"histogram not bimodal (Ashman D={d:.2f} < {min_d:g})"
+            rows.append(row); log(f"  {date}: skipped — {row['reason']}"); continue
+        mask = np.full(a.shape, NODATA, "uint8")
+        mask[valid] = 0
+        mask[water] = 1
+        _write(ws / "01_water_mask" / f"water_mask_{date}.tif", mask, ref)
+        row.update(accepted=True, reason="ok")
+        rows.append(row); accepted.append(row)
+        log(f"  {date} (season {sy}): thr={thr:.3f}  D={d:.2f}  "
+            f"valid={100*vfrac:.0f}%  water={row['water_pct']}%")
+
+    with open(ws / "01_water_mask" / "scene_qc.csv", "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]) if rows else ["date"])
+        w.writeheader(); w.writerows(rows)
+    if not accepted:
+        raise RuntimeError("no scene passed the quality checks for these years "
+                           "and season — see scene_qc.csv")
+    cache.write_text(json.dumps({"accepted": accepted}))
+    log(f"water masks: {len(accepted)} of {len(rows)} scenes accepted")
+    return accepted
+
+
+# --------------------------------------------------------------------------- #
+# chain step 2 — river masks (connected components)
+# --------------------------------------------------------------------------- #
+def _river_mask_step(spec, ws, log, api, scenes):
+    import numpy as np
+    out = ws / "03_river_mask"
+    todo = [s for s in scenes if not (out / f"river_mask_{s['date']}.tif").exists()]
+    if not todo:
+        return out
+    stage, raw = ws / "02_staged", ws / "03_river_raw"
+    for s in todo:
+        shutil.copy2(ws / "01_water_mask" / f"water_mask_{s['date']}.tif",
+                     stage / f"water_mask_{s['date']}.tif")
+    api.RiverFromGeotiff(input_dir=str(stage), output_dir=str(raw),
+                         min_area_px=int(_p(spec, "minComponentPx")),
+                         elongation=float(_p(spec, "elongation")),
+                         skip_existing=False).run()
+    import tifffile
+    for s in todo:
+        wm, prof = _read(ws / "01_water_mask" / f"water_mask_{s['date']}.tif")
+        rp = raw / f"river_{s['date']}.tif"
+        if not rp.exists():
+            log(f"  {s['date']}: no river mask produced — scene dropped"); continue
+        r = np.squeeze(tifffile.imread(rp))[:wm.shape[0], :wm.shape[1]]
+        # RiverFromGeotiff writes no-data as 0 ("not river"); restore it so
+        # clouds and pixels outside the ROI are not counted as dry land.
+        river = np.where(wm == NODATA, NODATA, ((r == 1) & (wm == 1)).astype("uint8"))
+        _write(out / f"river_mask_{s['date']}.tif", river.astype("uint8"), prof)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# chain step 3 — yearly intertidal classification
+# --------------------------------------------------------------------------- #
+def _classify_step(spec, ws, log, scenes):
+    import numpy as np
+    out = ws / "04_intertidal"
+    summary = out / "intertidal_summary.csv"
+    if summary.exists():
+        return out
+    season = _p(spec, "season")
+    lo, hi = float(_p(spec, "freqLow")), float(_p(spec, "freqHigh"))
+    min_n = int(_p(spec, "minScenes"))
+    by_year = {}
+    for s in scenes:
+        p = ws / "03_river_mask" / f"river_mask_{s['date']}.tif"
+        if p.exists():
+            by_year.setdefault(int(s["season_year"]), []).append(p)
+    rows = []
+    for y in sorted(by_year):
+        files = by_year[y]
+        if len(files) < min_n:
+            log(f"  season {y}: {len(files)} scene(s) < minScenes={min_n} — skipped")
             continue
-        year_col = parts[0] if len(parts) == 1 else parts[0].merge(parts[1])
-        img = year_col.mosaic().unmask(0)
-        out = masks_dir / f"water_mask_{year}.tif"
-        log(f"  GEE: exporting {out.name} (scale {scale} m) …")
-        geemap.ee_to_geotiff(ee_object=img, output=str(out),
-                             resolution=scale,
-                             bbox=[b["w"], b["s"], b["e"], b["n"]])
-    return masks_dir
+        n_valid = n_wet = prof = None
+        for f in files:
+            r, prof = _read(f)
+            if n_valid is None:
+                n_valid = np.zeros(r.shape, "uint16"); n_wet = np.zeros(r.shape, "uint16")
+            n_valid += (r != NODATA); n_wet += (r == 1)
+        freq = np.where(n_valid > 0, n_wet / np.maximum(n_valid, 1), np.nan)
+        ok = n_valid >= min_n
+        cls = np.full(freq.shape, NODATA, "uint8")
+        cls[ok & (freq <= lo)] = LAND
+        cls[ok & (freq >= hi)] = RIVER
+        cls[ok & (freq > lo) & (freq < hi)] = INTERTIDAL
+        n_iso = 0
+        if str(_p(spec, "connectedOnly")).lower() not in ("false", "0"):
+            # Tidal flats fill from a channel: keep intertidal pixels only in
+            # wet patches (river ∪ intertidal, 8-connected) that contain at
+            # least minComponentPx permanent-river pixels. Isolated patches are
+            # seasonal inland water (ponds, paddies) flickering through the
+            # per-image shape filter -> counted as land.
+            from scipy import ndimage
+            lab, n = ndimage.label(np.isin(cls, (RIVER, INTERTIDAL)), np.ones((3, 3)))
+            n_riv = ndimage.sum(cls == RIVER, lab, np.arange(1, n + 1))
+            keep = np.r_[False, n_riv >= int(_p(spec, "minComponentPx"))]
+            iso = (cls == INTERTIDAL) & ~keep[lab]
+            n_iso = int(iso.sum()); cls[iso] = LAND
+        _write(out / f"intertidal_{y}.tif", cls, prof)
+        km2 = _pixel_area_m2(prof) / 1e6
+        cnt = {k: int((cls == v).sum()) for k, v in
+               (("land", LAND), ("river", RIVER), ("intertidal", INTERTIDAL),
+                ("nodata", NODATA))}
+        n_ok = max(cnt["land"] + cnt["river"] + cnt["intertidal"], 1)
+        months = sorted({Path(f).stem[-5:-3] for f in files})
+        rows.append(dict(year=y, season=season, n_scenes=len(files),
+                         months=" ".join(months),
+                         **{f"px_{k}": v for k, v in cnt.items()},
+                         **{f"km2_{k}": round(v * km2, 3) for k, v in cnt.items()},
+                         pct_intertidal_of_valid=round(100 * cnt["intertidal"] / n_ok, 2),
+                         km2_isolated_removed=round(n_iso * km2, 3)))
+        log(f"  season {y}: {len(files)} scenes  intertidal "
+            f"{rows[-1]['km2_intertidal']} km²  river {rows[-1]['km2_river']} km²")
+    if not rows:
+        raise RuntimeError(f"no season-year has ≥ {min_n} accepted scenes")
+    with open(summary, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader(); w.writerows(rows)
+    return out
 
 
-def _refine_river(spec, ws, log, input_dir: Path) -> Path:
-    """Shape-based river refinement: keep elongated (channel-like) water,
-    drop ponds / aquaculture / noise."""
-    api = _api()
-    log("RiverFromGeotiff: area + elongation refinement …")
-    rx = api.RiverFromGeotiff(
-        input_dir=str(input_dir),
-        output_dir=str(ws / "03_river"),
-        min_area_px=int(spec.get("minComponentPx", 500)),
-        elongation=float(spec.get("elongation", 20.0)),
-        skip_existing=False,
-    )
-    rx.run()
-    return ws / "03_river"
+def _chain(spec, ws, log, api):
+    """Water mask -> river mask -> yearly classes. Returns (dir, years, scenes)."""
+    log("step 1/3 water masks (Otsu)")
+    scenes = _water_mask_step(spec, ws, log, api)
+    log("step 2/3 river masks (connected components)")
+    _river_mask_step(spec, ws, log, api, scenes)
+    log("step 3/3 yearly land / river / intertidal")
+    det = _classify_step(spec, ws, log, scenes)
+    years = sorted(_year_of(p.name) for p in det.glob("intertidal_*.tif"))
+    return det, years, scenes
 
 
-def _bounds_only_exporter(spec, ws, log) -> Path:
-    """Build river_*.tif for the drawn ROI."""
-    src = _export_landsat_masks(spec, ws, log)
-    return _refine_river(spec, ws, log, src)
+def _mock(out, items):
+    layers = []
+    for fname, title, kind in items:
+        _placeholder_png(out / fname, title)
+        layers.append({"name": f"{title} (mock)", "png": str(out / fname), "kind": kind})
+    return {"status": "ok (mock)", "files": _collect(out), "layers": layers}
 
 
 # --------------------------------------------------------------------------- #
-# the one analysis: intertidal extent & elevation
+# a) intertidal extent
 # --------------------------------------------------------------------------- #
-def run_intertidal(spec, ws, log, mock: bool):
-    """
-    extent    : IntertidalDetector(river_dir) → classified + occurrence per year
-    lifespan  : LifespanCalculator(classified_dir) → transition/lifespan
-    elevation : water levels from the GitHub hydro database (hydro.py) →
-                MHSWMLSWAnalyser → tidal datums;
-                RiverSurfaceProfiler → *_wse.tif;
-                IntertidalElevationProcessor → occurrence_dry_ /
-                elevation_bt_ / elevation_median_<year>.tif
-    markov    : IntertidalLifespanAnalyser on the elevation grid
-    """
-    out = ws / "out" / "intertidal"
-    out.mkdir(parents=True, exist_ok=True)
+def run_intertidal(spec, ws, log, mock):
+    out = ws / "out" / "intertidal"; out.mkdir(parents=True, exist_ok=True)
     if mock:
-        for t in ("extent", "lifespan", "elevation"):
-            _placeholder_png(out / f"intertidal_{t}.png", f"Intertidal {t}")
-        return {"status": "ok (mock)", "files": _collect(out)}
+        return _mock(out, [("intertidal_map.png", "Intertidal extent (map)", "map"),
+                           ("intertidal_area.png", "Intertidal area (km²)", "graph")])
+    api = _api(); log(f"toolkit: {api.source}")
+    det, years, _ = _chain(spec, ws, log, api)
+    season = _p(spec, "season")
+    layers = [_render_map_png(det / f"intertidal_{y}.tif", out / f"intertidal_{y}.png",
+                              title=f"Land / river / intertidal — season {y}")
+              for y in years]
+    layers.append(_render_area_png(det / "intertidal_summary.csv",
+                                   out / "intertidal_area.png", season))
+    shutil.copy2(ws / "01_water_mask" / "scene_qc.csv", out / "scene_qc.csv")
+    return {"status": f"ok — {len(years)} season(s): {', '.join(map(str, years))}",
+            "files": _collect(out) + _collect(det), "layers": layers}
 
-    api = _api()
-    log(f"toolkit: {api.source}")
-    river_dir = ws / "03_river"
-    if not any(river_dir.glob("*.tif")):
-        river_dir = _bounds_only_exporter(spec, ws, log)
-    years = list(range(spec["years"][0], spec["years"][1] + 1))
-    classified_dir = ws / "04_intertidal"
 
-    # 1) extent + per-year occurrence
-    log("IntertidalDetector.run() …")
-    api.IntertidalDetector(river_dir=str(river_dir),
-                           output_dir=str(classified_dir),
-                           min_scenes=int(spec.get("minScenes", 2))).run(years=years)
+# --------------------------------------------------------------------------- #
+# b) intertidal lifespan
+# --------------------------------------------------------------------------- #
+def run_lifespan(spec, ws, log, mock):
+    out = ws / "out" / "lifespan"; out.mkdir(parents=True, exist_ok=True)
+    if mock:
+        return _mock(out, [("lifespan_map.png", "Lifespan (map)", "map"),
+                           ("lifespan_series.png", "Lifespan series", "graph")])
+    api = _api(); log(f"toolkit: {api.source}")
+    det, years, _ = _chain(spec, ws, log, api)
+    if len(years) < 2:
+        return {"status": f"needs ≥ 2 classified seasons — found {len(years)}. "
+                          "Widen the year range.", "files": [], "layers": []}
+    ls = ws / "05_lifespan"
+    api.lifespan_run(det, ls, years=years,
+                     cfg=api.lifespan_Config(glob_pattern="intertidal_{year}.tif"))
+    stats = ls / "interval_lifespan_stats.csv"
+    if not stats.exists():
+        raise RuntimeError("lifespan_v2 produced no statistics (no intertidal pixels?)")
+    layers = []
+    if (ls / "lifespan_win_period_mean.tif").exists():
+        layers.append(_render_map_png(ls / "lifespan_win_period_mean.tif",
+                                      out / "lifespan_period_mean.png", "continuous",
+                                      f"Intertidal lifespan, mean {years[0]}–{years[-1]}"))
+    layers.append(_render_lifespan_png(stats, out / "lifespan_series.png"))
+    gaps = [f"{a}–{b}" for a, b in zip(years, years[1:]) if b - a > 1]
+    note = (f" Intervals longer than 1 yr ({', '.join(gaps)}) are annualised as "
+            "P^(1/Δt); returns to intertidal between unobserved years make these "
+            "lifespans upper estimates.") if gaps else ""
+    return {"status": f"ok — {len(years) - 1} interval(s) {years[0]}–{years[-1]}.{note}",
+            "files": _collect(out) + _collect(ls), "layers": layers}
 
-    # 2) lifespan (transition-matrix, no gauges needed)
-    status = ["extent: ok"]
-    try:
-        log("LifespanCalculator.run() …")
-        api.LifespanCalculator(classified_dir=str(classified_dir),
-                               output_dir=str(ws / "04b_lifespan"),
-                               pixel_size_m=float(spec.get("pixelSizeM", 30.0))
-                               ).run(years=years)
-        status.append("lifespan: ok")
-    except Exception as exc:
-        status.append(f"lifespan: {exc}")
 
-    # 3) elevation — water levels auto-fetched from the GitHub database
-    try:
-        import hydro
-        wl_series, coords = hydro.series_near(spec["roi"], log=log)
+# --------------------------------------------------------------------------- #
+# c) channel banks + migration
+# --------------------------------------------------------------------------- #
+def _banks(cls, kind):
+    """Bank pixels: inside-class pixels with a VALID outside 4-neighbour.
+    channel: river (always wet) vs land/intertidal -> low-water channel edge.
+    shore:   river+intertidal vs land            -> high-water (land) edge.
+    Neighbours that are no-data never create a bank (no false cloud edges)."""
+    import numpy as np
+    inside = (cls == RIVER) if kind == "channel" else np.isin(cls, (RIVER, INTERTIDAL))
+    outside = np.isin(cls, (LAND, INTERTIDAL)) if kind == "channel" else (cls == LAND)
+    p = np.pad(outside, 1, constant_values=False)
+    nb = p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
+    return inside & nb
 
-        # 3a) tidal datums (MHSW/MLSW) from the auto-fetched series
-        datums_dir = ws / "04d_datums"
-        wl_csv = hydro.write_wide_csv(wl_series, datums_dir / "water_levels.csv")
-        log("MHSWMLSWAnalyser.run() → tidal datums …")
-        api.MHSWMLSWAnalyser(wl_csv=str(wl_csv),
-                            output_dir=str(datums_dir)).run()
-        datums_csv = datums_dir / "mhsw_mlsw_results.csv"
 
-        # 3b) water-surface elevation (WSE) grids
-        wse_dir = ws / "07_profile"
-        log("RiverSurfaceProfiler.run() → WSE …")
-        api.RiverSurfaceProfiler(geotiff_dir=str(river_dir),
-                                 wl_series=wl_series,
-                                 station_coords=coords,
-                                 output_dir=str(wse_dir),
-                                 crs_wl="EPSG:4326", overwrite=True).run()
-        station_coords_csv = wse_dir / "station_coords.csv"
-        coords.to_csv(station_coords_csv, index=False)
+def run_migration(spec, ws, log, mock):
+    out = ws / "out" / "migration"; out.mkdir(parents=True, exist_ok=True)
+    if mock:
+        return _mock(out, [("bank_movement.png", "Bank movement (map)", "map"),
+                           ("migration_series.png", "Migration rate", "graph")])
+    import numpy as np
+    api = _api(); log(f"toolkit: {api.source}")
+    det, years, _ = _chain(spec, ws, log, api)
+    if len(years) < 2:
+        return {"status": f"needs ≥ 2 classified seasons — found {len(years)}.",
+                "files": [], "layers": []}
+    kind = _p(spec, "bankType")
+    label = ("channel edge (river vs. land/intertidal)" if kind == "channel"
+             else "shore edge (land vs. river/intertidal)")
+    ch = ws / "06_channel"
+    cls_by, bank_by, prof = {}, {}, None
+    for y in years:
+        cls_by[y], prof = _read(det / f"intertidal_{y}.tif")
+        bank_by[y] = _banks(cls_by[y], kind)
+        _write(ch / f"bankline_{y}.tif", bank_by[y].astype("uint8"), prof, nodata=None)
+    px_m = math.sqrt(_pixel_area_m2(prof))
+    rows = []
+    for a, b in zip(years, years[1:]):
+        both = (cls_by[a] != NODATA) & (cls_by[b] != NODATA)   # compare like with like
+        m = api.compute_migration(bank_by[a] & both, bank_by[b] & both,
+                                  pixel_size_m=px_m, dt_years=float(b - a))
+        rows.append(dict(year_from=a, year_to=b, dt_yr=b - a, bank_type=kind,
+                         mean_m_yr=m["mean_m_yr"], median_m_yr=m["median_m_yr"],
+                         p95_m_yr=m["p95_m_yr"], n_bank_px_from=m["n_bank_pixels_a"],
+                         n_bank_px_to=m["n_bank_pixels_b"]))
+        log(f"  {a}→{b}: mean {m['mean_m_yr']:.1f} m/yr  median {m['median_m_yr']:.1f} m/yr")
+    mig_csv = ch / "channel_migration.csv"
+    with open(mig_csv, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader(); w.writerows(rows)
+    a, b = years[0], years[-1]
+    both = (cls_by[a] != NODATA) & (cls_by[b] != NODATA)
+    layers = [_render_bank_overlay_png(cls_by[b], bank_by[a] & both, bank_by[b] & both,
+                                       det / f"intertidal_{b}.tif",
+                                       out / f"bank_movement_{a}-{b}.png", (a, b)),
+              _render_migration_png(mig_csv, out / "migration_series.png", label)]
+    return {"status": f"ok — {label}, {len(rows)} interval(s) {a}–{b}. Rates are "
+                      "nearest-bank distances (EDT) per year: a lower bound of "
+                      "true bank displacement.",
+            "files": _collect(out) + _collect(ch), "layers": layers}
 
-        # 3c) intertidal elevation per year
-        elev_dir = ws / "04c_elevation"
-        log("IntertidalElevationProcessor.run() …")
-        api.IntertidalElevationProcessor(
-            wse_dir=str(wse_dir), datums_csv=str(datums_csv),
-            station_coords=str(station_coords_csv), output_dir=str(elev_dir),
-            crs_wl="EPSG:4326", years=years, overwrite=True).run()
-        status.append("elevation: ok")
 
-        # 4) Markov lifespan refinement on the elevation grid
-        try:
-            log("IntertidalLifespanAnalyser.run() …")
-            api.IntertidalLifespanAnalyser(output_dir=str(elev_dir),
-                                           years=years,
-                                           elev_method="bt").run()
-            status.append("markov-lifespan: ok")
-        except Exception as exc:
-            status.append(f"markov-lifespan: {exc}")
-    except Exception as exc:
-        status.append(f"elevation: skipped ({exc})")
+# --------------------------------------------------------------------------- #
+# d) tide-range coverage: images vs. field tide gauges
+# --------------------------------------------------------------------------- #
+def _scene_times(spec, log):
+    """{date: UTC datetime} from a scene-times CSV (e.g. exported from GEE:
+    date or Landsat scene ID + SCENE_CENTER_TIME, or system:time_start in ms)."""
+    import geodata
+    cands = [spec.get("sceneTimesCsv"), os.getenv("SCENE_TIMES_CSV"),
+             str(geodata.CACHE / "scene_times.csv")]
+    path = next((Path(c) for c in cands if c and Path(c).exists()), None)
+    times = {}
+    if path is None:
+        return times, None
+    for line in path.read_text(encoding="utf-8-sig", errors="ignore").splitlines():
+        ms = re.search(r"(?<!\d)(\d{12,13})(?!\d)", line)            # epoch ms
+        if ms:
+            t = dt.datetime(1970, 1, 1) + dt.timedelta(milliseconds=int(ms.group(1)))
+            times[t.strftime("%Y-%m-%d")] = t
+            continue
+        d = _date_of(line.replace(":", " ").replace("/", "-"))
+        hm = re.search(r"(?<![\d.])(\d{1,2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?", line)
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) and hm:
+            t = dt.datetime.strptime(d, "%Y-%m-%d") + dt.timedelta(
+                hours=int(hm.group(1)), minutes=int(hm.group(2)),
+                seconds=float(hm.group(3) or 0))
+            times[d] = t
+    log(f"tide: {len(times)} scene times (UTC) from {path.name}")
+    return times, path.name
 
-    files = (_collect(classified_dir) + _collect(ws / "04b_lifespan")
-             + _collect(ws / "04c_elevation") + _collect(out))
-    return {"status": "; ".join(status), "files": files}
+
+def _interp(series, t, max_gap):
+    """Gauge level at time t from a local cubic spline through up to 3 readings
+    on each side (linear if fewer than 4). Readings must be contiguous (no gap
+    > max_gap); returns NaN otherwise — no extrapolation. Cubic, because the
+    1990s logs are 2-hourly: a straight line over 2 h of a semi-diurnal tide
+    errs by up to ~13 % of the amplitude."""
+    import numpy as np
+    from scipy.interpolate import CubicSpline
+    idx = series.index
+    i = idx.searchsorted(t)
+    if i < len(idx) and idx[i] == t:
+        return float(series.iloc[i])
+    if i == 0 or i == len(idx) or (t - idx[i - 1]) > max_gap or (idx[i] - t) > max_gap:
+        return float("nan")
+    left, right = [i - 1], [i]
+    while len(left) < 3 and left[-1] > 0 and idx[left[-1]] - idx[left[-1] - 1] <= max_gap:
+        left.append(left[-1] - 1)
+    while len(right) < 3 and right[-1] < len(idx) - 1 and \
+            idx[right[-1] + 1] - idx[right[-1]] <= max_gap:
+        right.append(right[-1] + 1)
+    pts = sorted(left + right)
+    x = np.array([(idx[k] - t).total_seconds() / 3600 for k in pts])
+    y = series.iloc[pts].to_numpy(float)
+    if len(pts) >= 4:
+        return float(CubicSpline(x, y)(0.0))
+    return float(np.interp(0.0, x, y))
+
+
+def _coverage(times, t0, t1, max_gap):
+    """Share of [t0, t1) spanned by gauge readings no more than max_gap apart
+    (sampling-rate independent, unlike a count of expected readings)."""
+    if len(times) < 2:
+        return 0.0
+    d = times[1:] - times[:-1]
+    return float(d[d <= max_gap].sum() / (t1 - t0))
+
+
+def run_tide(spec, ws, log, mock):
+    out = ws / "out" / "tide"; out.mkdir(parents=True, exist_ok=True)
+    if mock:
+        return _mock(out, [("tide_range.png", "Tides seen by the images", "graph"),
+                           ("tide_spread.png", "Tidal spread per season", "graph")])
+    import numpy as np
+    import pandas as pd
+    import hydro
+    api = _api(); log(f"toolkit: {api.source}")
+    scenes = _water_mask_step(spec, ws, log, api)       # same scenes as the maps
+    season = _p(spec, "season")
+    off = dt.timedelta(hours=float(_p(spec, "gaugeUtcOffsetH")))
+    max_gap = dt.timedelta(minutes=float(_p(spec, "maxGaugeGapMin")))
+    unc = dt.timedelta(minutes=float(_p(spec, "timeUncertMin")))
+    hh, mm = map(int, str(_p(spec, "overpassUTC")).split(":"))
+    known, src_name = _scene_times(spec, log)
+
+    box = _roi_bbox(spec.get("roi"))
+    if box is None:                                     # whole data region
+        b = _bounds_wgs84(ws / "01_water_mask" / f"water_mask_{scenes[0]['date']}.tif")
+        box = {"w": b[0][1], "s": b[0][0], "e": b[1][1], "n": b[1][0]}
+    wl, coords = hydro.series_near(box, log=log)
+
+    img_rows = []
+    for s in scenes:
+        d = s["date"]
+        if d in known:
+            t_utc, how, du = known[d], "scene-times file", dt.timedelta(0)
+        else:
+            t_utc = dt.datetime.strptime(d, "%Y-%m-%d").replace(hour=hh, minute=mm)
+            how, du = f"nominal {hh:02d}:{mm:02d} UTC", unc
+        t_loc = pd.Timestamp(t_utc + off)
+        for st, ser in wl.items():
+            r = dict(date=d, year=int(s["season_year"]), sensor=s.get("sensor", ""),
+                     station=st, time_utc=t_utc.strftime("%Y-%m-%d %H:%M"),
+                     time_source=how, wl_m=_interp(ser, t_loc, max_gap),
+                     wl_early_m=np.nan, wl_late_m=np.nan)
+            if du:
+                r["wl_early_m"] = _interp(ser, t_loc - du, max_gap)
+                r["wl_late_m"] = _interp(ser, t_loc + du, max_gap)
+            img_rows.append(r)
+    img = pd.DataFrame(img_rows)
+
+    def metrics(h_img, g):
+        gmin, gmax = float(g.min()), float(g.max())
+        rng = gmax - gmin
+        if not len(h_img) or rng <= 0:
+            return dict(spread=np.nan, low_offset=np.nan, high_offset=np.nan)
+        smin, smax = float(np.min(h_img)), float(np.max(h_img))
+        return dict(spread=(smax - smin) / rng, low_offset=(smin - gmin) / rng,
+                    high_offset=(gmax - smax) / rng)
+
+    yr_rows, min_spread = [], float(_p(spec, "minSpread"))
+    for st, ser in wl.items():
+        for y in sorted(img["year"].unique()):
+            t0, t1 = _season_window(int(y), season)
+            g = ser[(ser.index >= t0) & (ser.index < t1)].dropna()
+            sub = img[(img.station == st) & (img.year == y)]
+            h = sub["wl_m"].dropna()
+            complete = _coverage(g.index, pd.Timestamp(t0), pd.Timestamp(t1), max_gap)
+            row = dict(station=st, year=int(y), n_images=len(sub), n_matched=len(h),
+                       gauge_completeness=round(complete, 3),
+                       gauge_min_m=g.min() if len(g) else np.nan,
+                       gauge_max_m=g.max() if len(g) else np.nan,
+                       img_min_m=h.min() if len(h) else np.nan,
+                       img_max_m=h.max() if len(h) else np.nan)
+            row.update(metrics(h.to_numpy(), g) if len(g) else
+                       dict(spread=np.nan, low_offset=np.nan, high_offset=np.nan))
+            for tag, col in (("early", "wl_early_m"), ("late", "wl_late_m")):
+                hs = sub[col].dropna()
+                row[f"spread_{tag}"] = (metrics(hs.to_numpy(), g)["spread"]
+                                        if len(hs) and len(g) else np.nan)
+            row["adequate"] = bool(complete >= 0.75 and len(h) >= 2
+                                   and np.nan_to_num(row["spread"]) >= min_spread)
+            yr_rows.append(row)
+    yr = pd.DataFrame(yr_rows)
+    img.to_csv(ws / "07_tide" / "tide_at_image_times.csv", index=False)
+    yr.to_csv(ws / "07_tide" / "tide_coverage_by_season.csv", index=False)
+
+    cx, cy = (box["w"] + box["e"]) / 2, (box["s"] + box["n"]) / 2
+    near = coords.assign(d=(coords.lon - cx) ** 2 + (coords.lat - cy) ** 2) \
+                 .sort_values("d").iloc[0]["station_id"]
+    layers = [_render_tide_range_png(img, yr, near, out / "tide_range.png"),
+              _render_tide_spread_png(yr.dropna(subset=["spread"]),
+                                      out / "tide_spread.png", min_spread)]
+    shutil.copy2(ws / "07_tide" / "tide_coverage_by_season.csv", out)
+    shutil.copy2(ws / "07_tide" / "tide_at_image_times.csv", out)
+    ok = yr[yr.station == near]
+    n_ad = int(ok["adequate"].sum())
+    timing = (f"acquisition times from {src_name}" if known and
+              all(s["date"] in known for s in scenes) else
+              f"acquisition times NOT in the data: nominal {hh:02d}:{mm:02d} UTC ± "
+              f"{int(unc.total_seconds() // 60)} min assumed — export the scene-centre "
+              "times from GEE (scene_times.csv) to remove this assumption")
+    return {"status": f"ok — {len(scenes)} image(s) vs {len(wl)} gauge(s); at {near} "
+                      f"{n_ad} of {len(ok)} season(s) reach ≥ {100*min_spread:.0f}% "
+                      f"tidal spread. Gauge clock assumed UTC+"
+                      f"{float(_p(spec, 'gaugeUtcOffsetH')):g} h; {timing}.",
+            "files": _collect(out), "layers": layers}
 
 
 # --------------------------------------------------------------------------- #
 # entry point used by the job runner
 # --------------------------------------------------------------------------- #
+ANALYSES = {"intertidal": run_intertidal, "lifespan": run_lifespan,
+            "migration": run_migration, "tide": run_tide}
+
+
 def run_job(job_id: str, spec: dict, log) -> dict:
     ws = workspace(job_id)
     mock = resolve_mode(log) == "mock"
     results = {}
     for a in spec.get("analyses", ["intertidal"]):
-        if a != "intertidal":
+        fn = ANALYSES.get(a)
+        if fn is None:
             continue
         try:
             log(f"▶ {a} starting (mock={mock})")
-            results[a] = run_intertidal(spec, ws, log, mock)
+            results[a] = fn(spec, ws, log, mock)
             log(f"✓ {a} done: {results[a]['status']}")
         except Exception as exc:
             log(f"✗ {a} failed: {exc}")
