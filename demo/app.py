@@ -10,6 +10,8 @@ GET  /stations                    → gauge stations (kept for compatibility)
 POST /jobs         (JSON spec)    → start an async analysis job → {job_id}
 GET  /jobs/{id}                    → status, log, per-analysis results
 GET  /jobs/{id}/file?path=...      → download an output file (png/pdf/csv/tif)
+GET  /jobs/{id}/identify?lat=&lon= → per-season class, water frequency and
+                                    lifespan at a map location
 
 No Google Earth Engine and no user uploads: water-index GeoTIFFs come from
 NTahsin/Ganges-Brahmaputra-Meghna-Hydro-morpho ("geotiffs") via demo/geodata.py,
@@ -137,11 +139,23 @@ def _rewrite(job_id, r: dict) -> dict:
     return out
 
 
+@app.get("/jobs/{job_id}/identify")
+def job_identify(job_id: str, lat: float, lon: float):
+    """Map click: per-season class / water frequency / lifespan at a point."""
+    with _LOCK:
+        if job_id not in JOBS:
+            raise HTTPException(404, "unknown job")
+    try:
+        return pipeline.identify(job_id, lat, lon)
+    except Exception as exc:
+        raise HTTPException(500, f"identify failed: {exc}")
+
+
 @app.get("/jobs/{job_id}/file")
 def job_file(job_id: str, path: str):
     root = (pipeline.WORK_ROOT / job_id).resolve()
     target = (root / path).resolve()
-    if not str(target).startswith(str(root)) or not target.exists():
+    if not target.is_relative_to(root) or not target.is_file():
         raise HTTPException(404, "file not found")
     return FileResponse(str(target))
 

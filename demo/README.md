@@ -13,25 +13,52 @@ draws a **polygon ROI** inside it, selects the **years**, and runs one of
 three analyses (or all). Everything is fetched from
 `NTahsin/Ganges-Brahmaputra-Meghna-Hydro-morpho` — no Earth Engine, no uploads.
 
-## Buttons → gbm_delta modules (all clipped to the polygon ROI)
+## Processing chain (all analyses, clipped to the polygon ROI)
 
-| Button | Analysis id | Chain |
+1. **Water mask** — Otsu threshold of the water index per scene
+   (`skimage.filters.threshold_otsu`). Scenes are skipped when < 50 % of the ROI
+   is valid or the index histogram is not bimodal (Ashman's D of a
+   2-component Gaussian mixture < 1). QC per scene: `scene_qc.csv`.
+2. **River mask** — connected components + shape filter
+   (`extraction.river_mask.RiverFromGeotiff`); cloud / outside-ROI pixels are
+   restored as no-data afterwards.
+3. **Intertidal** — per season water frequency of the river masks: land
+   f ≤ 0.05, river f ≥ 0.95, intertidal in between and connected to the
+   permanent river. Default season: dry, Nov–Apr, named by the year it ends.
+
+| Button | Analysis id | Method |
 |---|---|---|
-| a · Intertidal area extents (maps + km² time series) | `intertidal` | `index_quality.otsu_threshold` → `river_mask.RiverFromGeotiff` → `IntertidalDetector` |
-| b · Intertidal lifespan hotspot (map + time series) | `lifespan` | intertidal chain → `lifespan_v2.run_analysis` (windowed P_II hotspot maps + bootstrap CIs) |
-| c · Channel migration rate (time series + bank-movement map) | `migration` | intertidal chain → `channel.migration.ChannelMigrationAnalyzer` (+ `bankline_from_classes` for the bank overlay map) |
+| Intertidal extent | `intertidal` | chain 1–3 → yearly maps + area (km²) |
+| Intertidal lifespan | `lifespan` | `morphodynamics.lifespan_v2.run_analysis` → 1/(1 − P_II,annual), block-bootstrap CI |
+| Channel movement | `migration` | banks from the yearly maps (channel or shore edge) → `channel.metrics.compute_migration` (EDT, m/yr) between consecutive seasons |
+| Tide coverage | `tide` | water level at each image time (local cubic interpolation of the gauge record) vs. the gauge's range in the same season → spread, low/high-tide offsets (Bishop-Taylor et al. 2019), with a ± time-uncertainty test |
+
+**On the map (WebGIS).** Every map result is a georeferenced layer:
+rasters are reprojected to Web Mercator (EPSG:3857) before they are drawn,
+so they sit exactly on the basemap. The *Results on the map* panel steps
+through seasons (year slider), sets opacity and shows the legend; clicking
+the map calls `GET /jobs/{id}/identify` and lists the state, water frequency
+and image count of that pixel in every season, plus its lifespan. Tide
+gauges are coloured by how much of their tide range the images cover.
+All layers are also saved as GeoTIFFs for QGIS.
+
+Image acquisition times are not stored in the database. Put a
+`scene_times.csv` (date or Landsat scene ID + scene-centre time in UTC, or
+GEE `system:time_start` in ms) in `WORK_DIR/_geodata/` or point
+`SCENE_TIMES_CSV` to it; otherwise a nominal 04:05 UTC ± 30 min is assumed
+and reported. Gauge clocks are assumed to be Bangladesh Standard Time (UTC+6).
 
 ## Job spec
 
 ```json
 {
   "roi": {"type": "Polygon", "coordinates": [[[90.4,22.2],[91.1,22.2],[91.1,22.8],[90.4,22.8],[90.4,22.2]]]},
-  "index": "mndwi",
-  "threshold": "otsu",
-  "years": [1996, 2026],
-  "minScenes": 2, "pixelSizeM": 30,
-  "minComponentPx": 56, "elongation": 20,
-  "analyses": ["intertidal", "lifespan", "migration"]
+  "index": "fused", "threshold": "otsu", "season": "dry",
+  "years": [1997, 2018],
+  "minValidFrac": 0.5, "minAshmanD": 1.0, "minScenes": 2,
+  "minComponentPx": 56, "elongation": 20, "bankType": "channel",
+  "overpassUTC": "04:05", "timeUncertMin": 30, "gaugeUtcOffsetH": 6,
+  "analyses": ["intertidal", "lifespan", "migration", "tide"]
 }
 ```
 

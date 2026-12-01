@@ -138,11 +138,16 @@ def fetch(kind: str, log=print, years=None) -> list[Path]:
     dest_dir = folder(kind)
     have = sorted(dest_dir.glob("*.tif")) if dest_dir.exists() else []
     have = [p for p in have if _in_years(p.name, years)]
-    if have:
-        log(f"geodata: {len(have)} cached {kind} GeoTIFF(s) in {dest_dir}"
-            + (f" for years {years[0]}–{years[1]}" if years else ""))
-        return have
-    entries = _list_folder(kind)
+    # Always compare with the database listing: a partly filled cache (from an
+    # earlier, narrower year range) must not silently drop scenes.
+    try:
+        entries = _list_folder(kind)
+    except Exception as exc:
+        if have:
+            log(f"geodata: database unreachable ({exc}) — using {len(have)} "
+                f"cached {kind} GeoTIFF(s); scenes not cached are missing")
+            return have
+        raise
     if years:
         entries = [e for e in entries if _in_years(e["name"], years)]
     if not entries:

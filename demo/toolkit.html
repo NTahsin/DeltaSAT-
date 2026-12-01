@@ -6,187 +6,203 @@
 <title>Toolkit — DeltaSAT</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="theme.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css">
-<style>
-  /* fallback base (mirrors theme.css) so the page also renders standalone */
-  :root{--river:#8FA2AB;--river-deep:#5F7B86;--river-pale:#C7D2D7;--sand:#D6C5B1;--sand-deep:#C2AE92;--cream:#F5F0E6;--sage:#9CAB8A;--sage-deep:#75895C;--terracotta:#9E5A41;--ink:#2F3B3A;--ink-soft:#5C6664;--line:#E7E2D7;--white:#fff;--shadow:0 1px 2px rgba(47,59,58,.05),0 10px 30px -12px rgba(47,59,58,.18)}
-  *{margin:0;padding:0;box-sizing:border-box}
-  body{font-family:"Open Sans",sans-serif;color:var(--ink);background:var(--white);line-height:1.68}
-  h1,h2,h3,h4,.brand,.btn,.chip{font-family:"Roboto",sans-serif}
-  a{color:inherit;text-decoration:none}
-  .wrap{max-width:1140px;margin:0 auto;padding:0 28px}
-  header{position:sticky;top:0;z-index:50;background:rgba(255,255,255,.85);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
-  nav{display:flex;align-items:center;justify-content:space-between;height:66px}
-  .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:1.12rem;letter-spacing:-.01em}
-  .navlinks{display:flex;gap:30px;align-items:center;font-size:.92rem;font-weight:500}
-  .navlinks a{color:var(--ink-soft)}
-  .navlinks a:hover{color:var(--ink)}
-  .btn{display:inline-flex;align-items:center;gap:7px;font-weight:600;font-size:.9rem;padding:10px 18px;border-radius:8px;background:var(--river-deep);color:#fff;border:none;cursor:pointer}
-  .btn:hover{background:#54707b}
-  /* page layout — the whole page scrolls, content flows naturally */
-  body{overflow-x:hidden}
-  .app{display:grid;grid-template-columns:360px 1fr;align-items:start;min-height:calc(100vh - 66px)}
-  .rail{border-right:1px solid var(--line);background:#fff;padding:20px 20px 40px}
-  .rail::-webkit-scrollbar{width:9px}.rail::-webkit-scrollbar-thumb{background:#e0dacd;border-radius:6px}
-  .grp{margin-bottom:22px;padding-bottom:22px;border-bottom:1px solid var(--line)}
-  .grp:last-child{border-bottom:none}
-  .grp > h3{font-family:"Roboto",sans-serif;font-size:.95rem;font-weight:600;display:flex;align-items:center;gap:10px;margin-bottom:14px;letter-spacing:-.01em}
-  .num{width:24px;height:24px;flex:none;border-radius:7px;background:var(--river-deep);color:#fff;font-size:.78rem;font-weight:700;display:grid;place-items:center}
-  .grp:nth-of-type(2) .num{background:var(--sage-deep)}.grp:nth-of-type(3) .num{background:var(--sand-deep)}.grp:nth-of-type(4) .num{background:var(--terracotta)}
-  label.fld{display:block;font-size:.76rem;font-weight:600;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.06em;margin:12px 0 5px}
-  input[type=text],input[type=number],select{width:100%;font-family:"Open Sans",sans-serif;font-size:.9rem;color:var(--ink);padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:#fff;transition:border .15s}
-  input:focus,select:focus{outline:none;border-color:var(--river-deep)}
-  .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-  .btn.full{width:100%;justify-content:center;margin-top:6px}
-  .btn.sm{padding:8px 12px;font-size:.82rem}
-  .btn.sec{background:var(--sand-deep)}.btn.sec:hover{background:#b09c7e}
-  .toggle-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
-  .readout{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.78rem;background:var(--cream);border:1px solid #e6ddc9;border-radius:8px;padding:10px 12px;color:var(--ink);line-height:1.7;white-space:pre-wrap;word-break:break-word}
-  .muted{color:var(--ink-soft);font-size:.82rem;line-height:1.55}
-  .mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.92em}
-  .chip{font-size:.68rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#fff;background:var(--sage-deep);border-radius:6px;padding:3px 8px}
-  /* analysis cards */
-  .acard{border:1px solid var(--river-deep);border-radius:10px;padding:14px;background:#f4f8f9;box-shadow:inset 3px 0 0 var(--river-deep);margin-bottom:12px}
-  .acard h4{font-family:"Roboto",sans-serif;font-size:.92rem;font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:8px}
-  .acard p{font-size:.78rem;color:var(--ink-soft);line-height:1.5;margin-bottom:8px}
-  /* stage / map / results */
-  .stage{display:flex;flex-direction:column;min-width:0}
-  #map{height:64vh;min-height:420px;background:var(--river-pale);z-index:1}
-  .maptools{position:absolute;z-index:600;top:12px;left:50px;display:flex;gap:8px;background:rgba(255,255,255,.92);backdrop-filter:blur(6px);padding:6px;border-radius:9px;box-shadow:var(--shadow)}
-  .results{border-top:1px solid var(--line);background:#FBFAF6;padding:18px 22px}
-  .resbar{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:14px;flex-wrap:wrap}
-  .resbar h2{font-family:"Roboto",sans-serif;font-size:1.05rem;font-weight:600}
-  .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
-  .tab{font-family:"Roboto",sans-serif;font-size:.82rem;font-weight:500;padding:7px 13px;border-radius:7px 7px 0 0;border:1px solid var(--line);border-bottom:none;background:#fff;cursor:pointer;color:var(--ink-soft)}
-  .tab.on{color:var(--ink);background:var(--cream);border-color:#e6ddc9}
-  .panel{display:none}.panel.on{display:block}
-  .status{font-size:.85rem;padding:9px 13px;border-radius:8px;margin-bottom:14px;border-left:3px solid var(--river-deep);background:#f1f6f7;color:var(--ink-soft)}
-  .status.warn{border-color:var(--terracotta);background:#fbf2ee}
-  .status.ok{border-color:var(--sage-deep);background:#eef3e7}
-  .backbar{background:#fbf2ee;border:1px solid #ecd9d0;color:#8a4f3a;font-size:.8rem;padding:8px 14px;border-radius:8px;margin-bottom:14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-  .map-cap{padding:6px 10px;font-size:.72rem;color:#9c8a6c;background:var(--cream);border-bottom:1px solid var(--line)}
-  /* result figures */
-  .figwrap{margin-bottom:18px}
-  .fighead{font-family:"Roboto",sans-serif;font-size:.84rem;font-weight:600;color:var(--ink-soft);margin-bottom:5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-  .chipfig{font-size:.64rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#fff;background:var(--sage-deep);border-radius:5px;padding:2px 7px}
-  .chipfig.graph{background:var(--terracotta)}
-  .figwrap img{width:100%;border-radius:12px;border:1px solid var(--line);background:var(--cream)}
-  .dlinks{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
-  .dlinks a{font-size:.78rem;background:var(--cream);border:1px solid var(--line);padding:5px 10px;border-radius:7px;color:var(--ink)}
-  .dlinks a:hover{border-color:var(--river-deep)}
-  details.logbox{margin-top:12px}
-  details.logbox summary{cursor:pointer;font-size:.82rem;color:var(--ink-soft)}
-  details.logbox pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.74rem;background:var(--cream);border:1px solid #e6ddc9;border-radius:8px;padding:10px 12px;white-space:pre-wrap;margin-top:8px}
-  @media(max-width:900px){.app{grid-template-columns:1fr}.rail{border-right:none;border-bottom:1px solid var(--line)}#map{height:70vh}}
-</style>
+<link rel="stylesheet" href="theme.css">
 </head>
-<body>
+<body class="tk">
 
-<header><div class="wrap"><nav>
+<header><div class="wrap tk-wrap"><nav>
   <a class="brand" href="index.html">
-    <svg width="26" height="26" viewBox="0 0 26 26"><path d="M3 19c5-1 6-7 11-7s7 5 9 4" fill="none" stroke="#5F7B86" stroke-width="2.4" stroke-linecap="round"/><path d="M3 13c5-1 6-6 11-6s7 4 9 3" fill="none" stroke="#9CAB8A" stroke-width="2.4" stroke-linecap="round" opacity=".85"/><circle cx="13" cy="13" r="12" fill="none" stroke="#C2AE92" stroke-width="1.4"/></svg>
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><path d="M3 19c5-1 6-7 11-7s7 5 9 4" fill="none" stroke="#5F7B86" stroke-width="2.4" stroke-linecap="round"/><path d="M3 13c5-1 6-6 11-6s7 4 9 3" fill="none" stroke="#9CAB8A" stroke-width="2.4" stroke-linecap="round" opacity=".85"/><circle cx="13" cy="13" r="12" fill="none" stroke="#C2AE92" stroke-width="1.4"/></svg>
     DeltaSAT
   </a>
   <div class="navlinks">
-    <a href="index.html#capabilities">Capabilities</a>
-    <a href="index.html#methods">Methods</a>
     <a href="index.html">Home</a>
-    <a class="btn" href="#" onclick="return false">Toolkit</a>
+    <a href="index.html#methods">How it works</a>
+    <a href="https://github.com/NTahsin/DeltaSAT-/blob/main/DeltaSAT-Toolkit-User-Manual.pdf" target="_blank" rel="noopener">User manual</a>
+    <span class="tk-pill" id="apipill" role="status"><i></i><span id="apistat">Connecting…</span></span>
   </div>
 </nav></div></header>
 
-<div class="app">
-  <!-- ===== CONTROL RAIL ===== -->
-  <aside class="rail">
+<div class="tk-app">
+  <!-- ===== GUIDED STEPS ===== -->
+  <aside class="tk-rail" aria-label="Analysis steps">
 
-    <div class="grp">
-      <h3><span class="num">1</span> Data region <span class="chip">auto</span></h3>
-      <p class="muted">The map shows where GeoTIFF and water-level data exist (dashed outline + gauge dots), fetched from your GitHub database. Draw your ROI inside that region.</p>
-      <div class="readout" id="coverage" style="margin-top:10px">Fetching data region …</div>
-    </div>
+    <section class="tk-welcome" id="welcome">
+      <button class="tk-x" type="button" aria-label="Hide introduction" onclick="hideWelcome()">×</button>
+      <h2>Explore how the delta changes</h2>
+      <p>An interactive map of the Lower Meghna estuary. See how tidal flats and river channels have changed, using satellite images and tide-gauge records. Results appear as map layers you can step through by year and click to inspect. You don't need any GIS experience.</p>
+      <ol><li>Choose an area</li><li>Choose the years</li><li>Ask a question</li></ol>
+    </section>
 
-    <div class="grp">
-      <h3><span class="num">2</span> Water index &amp; years</h3>
-      <label class="fld">Water index</label>
-      <select id="index">
-        <option value="mndwi">MNDWI — geotiffs/00_MNDWI</option>
-        <option value="fused">Adapted index (MNDWI + AWEI)/2 — geotiffs/01_Fused index</option>
-      </select>
-      <label class="fld">Classification threshold</label>
-      <select id="threshold">
-        <option value="otsu">Otsu — automatic, per scene</option>
-        <option value="0">Index zero — fixed</option>
-      </select>
-      <div class="row2" style="margin-top:12px">
-        <div><label class="fld">Start year</label><input type="number" id="y0" value="1996" min="1984" max="2026"></div>
-        <div><label class="fld">End year</label><input type="number" id="y1" value="2026" min="1984" max="2026"></div>
+    <div class="tk-notice" id="notice" role="alert" hidden></div>
+
+    <!-- Step 1 -->
+    <section class="tk-step" id="step1">
+      <h3><span class="tk-num">1</span> Choose an area <span class="tk-opt">optional</span></h3>
+      <p>Draw the area you want to study on the map. If you skip this, the whole data region is used.</p>
+      <div class="tk-btnrow">
+        <button class="tk-btn" type="button" onclick="startDraw()">Draw an area</button>
+        <button class="tk-btn ghost" type="button" onclick="clearROI()">Use whole region</button>
       </div>
-      <div class="row2">
-        <div><label class="fld">Min scenes / year</label><input type="number" id="minscenes" value="2" min="1" max="60"></div>
-        <div><label class="fld">Pixel size (m)</label><input type="number" id="pxm" value="30" min="1"></div>
-      </div>
-      <div class="row2">
-        <div><label class="fld">Min channel blob (px)</label><input type="number" id="mincomp" value="56" min="1"></div>
-        <div><label class="fld">Elongation</label><input type="number" id="elong" value="20" step="0.5"></div>
-      </div>
-      <div class="readout" id="avail" style="margin-top:10px">Available scene years appear here.</div>
-    </div>
+      <div class="tk-info" id="bbox">Using the whole data region.</div>
+    </section>
 
-    <div class="grp">
-      <h3><span class="num">3</span> Region of interest — polygon</h3>
-      <p class="muted">Draw a polygon inside the data region; every analysis is clipped to it. Without a polygon, the full scene footprint is used.</p>
-      <div class="toggle-row" style="margin-top:10px">
-        <span class="btn sm" onclick="startDraw()">⬠ Draw polygon ROI</span>
-        <span class="btn sm sec" onclick="clearROI()">Clear</span>
+    <!-- Step 2 -->
+    <section class="tk-step" id="step2">
+      <h3><span class="tk-num">2</span> Choose the years</h3>
+      <div class="tk-row2">
+        <label class="tk-fld">From<input type="number" id="y0" value="1996" min="1984" max="2026" inputmode="numeric"></label>
+        <label class="tk-fld">To<input type="number" id="y1" value="2026" min="1984" max="2026" inputmode="numeric"></label>
       </div>
-      <div class="readout" id="bbox" style="margin-top:10px">No ROI drawn — analyses will run on the full GeoTIFF footprint.</div>
-    </div>
+      <p class="tk-hint" id="avail">Checking which years have data…</p>
+      <p class="tk-hint">With the dry season (default), 1998 means November 1997 to April 1998. Lifespan and channel movement compare seasons, so choose at least two.</p>
+    </section>
 
-    <div class="grp">
-      <h3><span class="num">4</span> Analyses</h3>
+    <!-- Step 3 -->
+    <section class="tk-step" id="step3">
+      <h3><span class="tk-num">3</span> Ask a question</h3>
 
-      <div class="acard">
-        <h4>a · Intertidal area extents</h4>
-        <p>Per-year land / river / intertidal classification with <b>area in km²</b> — <span class="mono">IntertidalDetector</span>. Results as maps + time-series graph.</p>
-        <span class="btn sm full" id="btn-intertidal" onclick="submit(['intertidal'])">Run extent analysis</span>
+      <article class="tk-q q-inter">
+        <h4>How much intertidal land is there each year?
+          <button class="tk-tip" type="button" data-tip="Intertidal land floods at high tide and dries at low tide, such as mudflats and sandbars." aria-label="What is intertidal land?">?</button></h4>
+        <p>You get a map for each year and a graph of the intertidal area in km².</p>
+        <div class="tk-qfoot">
+          <a href="intertidal.html" target="_blank">How this is calculated</a>
+          <button class="tk-btn sm" type="button" id="btn-intertidal" onclick="submit(['intertidal'])">Show extent</button>
+        </div>
+      </article>
+
+      <article class="tk-q q-life">
+        <h4>How long does intertidal land last?
+          <button class="tk-tip" type="button" data-tip="Lifespan is the average number of years a patch stays intertidal before it becomes land or river." aria-label="What is lifespan?">?</button></h4>
+        <p>You get a map of where intertidal land lasts longest and a graph over time.</p>
+        <div class="tk-qfoot">
+          <a href="markov.html" target="_blank">How this is calculated</a>
+          <button class="tk-btn sm" type="button" id="btn-lifespan" onclick="submit(['lifespan'])">Show lifespan</button>
+        </div>
+      </article>
+
+      <article class="tk-q q-mig">
+        <h4>How fast are the channels moving?
+          <button class="tk-tip" type="button" data-tip="Channel migration is how far the river banks shift sideways, in metres per year." aria-label="What is channel migration?">?</button></h4>
+        <p>You get a graph of bank movement in metres per year and a map of where banks moved.</p>
+        <div class="tk-qfoot">
+          <a href="migration.html" target="_blank">How this is calculated</a>
+          <button class="tk-btn sm" type="button" id="btn-migration" onclick="submit(['migration'])">Show movement</button>
+        </div>
+      </article>
+
+      <article class="tk-q q-tide">
+        <h4>Do the images capture the full tide?
+          <button class="tk-tip" type="button" data-tip="Satellites pass at about the same time of day, so they can miss the highest or lowest tides. This compares the water level at each image's time with the full range measured by the tide gauges." aria-label="About tide coverage">?</button></h4>
+        <p>You get the water level at each image against the gauge's full range, and the share of the tide range the images cover per season.</p>
+        <div class="tk-qfoot">
+          <a href="intertidal.html" target="_blank">How this is calculated</a>
+          <button class="tk-btn sm" type="button" id="btn-tide" onclick="submit(['tide'])">Check tides</button>
+        </div>
+      </article>
+
+      <button class="tk-btn full" type="button" id="btn-all" onclick="submit(['intertidal','lifespan','migration','tide'])">Answer all four <span class="tk-soft">(takes longer)</span></button>
+    </section>
+
+    <!-- Advanced -->
+    <details class="tk-adv">
+      <summary>Advanced settings <span class="tk-soft">for specialists</span></summary>
+      <p class="tk-hint">The recommended values suit most uses. Change them only if you know what they do.</p>
+
+      <label class="tk-fld">Water index
+        <button class="tk-tip" type="button" data-tip="A value computed from satellite image bands that is high over water and low over land." aria-label="What is a water index?">?</button>
+        <select id="index">
+          <option value="fused" selected>Combined MNDWI + AWEI (recommended)</option>
+          <option value="mndwi">MNDWI only</option>
+        </select>
+      </label>
+
+      <label class="tk-fld">Water / land cut-off
+        <button class="tk-tip" type="button" data-tip="Otsu picks the cut-off automatically for every image. 'Fixed at 0' uses the same cut-off everywhere." aria-label="About the cut-off">?</button>
+        <select id="threshold">
+          <option value="otsu" selected>Automatic per image, Otsu (recommended)</option>
+          <option value="0">Fixed at 0</option>
+        </select>
+      </label>
+
+      <label class="tk-fld">Season
+        <button class="tk-tip" type="button" data-tip="Dry season (Nov–Apr) avoids monsoon river floods being mistaken for tides. Each dry season is named by the year it ends in." aria-label="About season">?</button>
+        <select id="season">
+          <option value="dry" selected>Dry season, Nov–Apr (recommended)</option>
+          <option value="all">All months, calendar year</option>
+        </select>
+      </label>
+
+      <div class="tk-row2">
+        <label class="tk-fld">Min. valid area (%)
+          <button class="tk-tip" type="button" data-tip="Images where clouds or gaps hide more than this share of your area are skipped." aria-label="About minimum valid area">?</button>
+          <input type="number" id="minvalid" value="50" min="1" max="100"></label>
+        <label class="tk-fld">Min. separability (D)
+          <button class="tk-tip" type="button" data-tip="Ashman's D of a two-peak fit to the image histogram. Images whose water and land values do not form two clear peaks (D below this) are skipped." aria-label="About separability">?</button>
+          <input type="number" id="minD" value="1" min="0" step="0.1"></label>
       </div>
 
-      <div class="acard">
-        <h4>b · Intertidal lifespan hotspot</h4>
-        <p>Pixel-wise lifespan (hotspot) maps over the selected years + interval time series — <span class="mono">morphodynamics.lifespan_v2</span>.</p>
-        <span class="btn sm full" id="btn-lifespan" onclick="submit(['lifespan'])">Run lifespan analysis</span>
+      <label class="tk-fld">Min. images per season
+        <button class="tk-tip" type="button" data-tip="A pixel needs at least this many usable images in a season to be classified; seasons with fewer images are skipped." aria-label="About minimum images">?</button>
+        <input type="number" id="minscenes" value="2" min="1" max="60"></label>
+      <div class="tk-row2">
+        <label class="tk-fld">Min. channel size (pixels)
+          <button class="tk-tip" type="button" data-tip="Water patches smaller than this are treated as ponds, not river." aria-label="About minimum channel size">?</button>
+          <input type="number" id="mincomp" value="56" min="1"></label>
+        <label class="tk-fld">Elongation
+          <button class="tk-tip" type="button" data-tip="Shape test, perimeter² / area. Round patches such as ponds fall below it and are removed; lower values keep more." aria-label="About elongation">?</button>
+          <input type="number" id="elong" value="20" step="0.5"></label>
       </div>
+      <label class="tk-fld">Channel bank used for movement
+        <button class="tk-tip" type="button" data-tip="Channel edge: border of the always-wet channel (low-water bank). Shore edge: border between land and anything wet (high-water bank)." aria-label="About bank type">?</button>
+        <select id="banktype">
+          <option value="channel" selected>Channel edge (recommended)</option>
+          <option value="shore">Shore edge</option>
+        </select>
+      </label>
 
-      <div class="acard">
-        <h4>c · Channel migration rate</h4>
-        <p>Migration-rate time series and a map of bank movement between the selected years — <span class="mono">channel.migration.ChannelMigrationAnalyzer</span>.</p>
-        <span class="btn sm full" id="btn-migration" onclick="submit(['migration'])">Run migration analysis</span>
+      <div class="tk-row2">
+        <label class="tk-fld">Image time (UTC)
+          <button class="tk-tip" type="button" data-tip="Used only when real acquisition times are not available. Landsat passes over the estuary at roughly 04:00–04:20 UTC." aria-label="About image time">?</button>
+          <input type="text" id="overpass" value="04:05" pattern="[0-2][0-9]:[0-5][0-9]"></label>
+        <label class="tk-fld">± uncertainty (min)
+          <button class="tk-tip" type="button" data-tip="The tide check is repeated with all image times shifted earlier and later by this amount, to show how much the result depends on the assumed time." aria-label="About time uncertainty">?</button>
+          <input type="number" id="tunc" value="30" min="0" max="120"></label>
       </div>
+      <label class="tk-fld">Gauge clock (hours ahead of UTC)
+        <button class="tk-tip" type="button" data-tip="Bangladesh gauges are logged in Bangladesh Standard Time, UTC+6." aria-label="About gauge clock">?</button>
+        <input type="number" id="gaugeutc" value="6" step="0.5"></label>
 
-      <span class="btn full" id="btn-all" onclick="submit(['intertidal','lifespan','migration'])">Run all three →</span>
-      <p class="muted" style="margin-top:8px;text-align:center">Each analysis chains automatically: b and c run the extent classification first when needed.</p>
-    </div>
+      <button class="tk-btn ghost sm" type="button" onclick="resetAdvanced()">Reset to recommended</button>
+
+      <h5>About the data</h5>
+      <div class="tk-info" id="coverage">Loading data region…</div>
+    </details>
   </aside>
 
-  <!-- ===== STAGE ===== -->
-  <section class="stage">
-    <div style="position:relative">
-      <div class="maptools">
-        <span class="btn sm" onclick="startDraw()">⬠ Draw polygon ROI</span>
-        <span class="btn sm sec" onclick="clearROI()">Clear</span>
+  <!-- ===== MAP + RESULTS ===== -->
+  <section class="tk-stage">
+    <div class="tk-mapbox">
+      <div class="tk-maptools">
+        <button class="tk-btn sm" type="button" onclick="startDraw()">Draw an area</button>
+        <button class="tk-btn ghost sm" type="button" onclick="clearROI()">Whole region</button>
+        <span class="tk-drawhint" id="drawhint" hidden>Click to add corners. Click the first corner to finish. Press Esc to cancel.</span>
       </div>
-      <div id="map"></div>
+      <div id="map" role="application" aria-label="Map of the study area"></div>
     </div>
-    <div class="map-cap">Esri satellite basemap · dashed outline = GeoTIFF coverage · dots = tide gauges · draw a polygon ROI inside the data region · result maps are auto-overlaid on the map.</div>
 
-    <div class="results">
-      <div class="backbar">⚙ Backend status: <b id="apistat">connecting…</b>
-        <span style="opacity:.85">— served by the analysis backend: start it with <code>python run.py</code> and open <code>http://localhost:8000/toolkit.html</code>. No Google Earth Engine: GeoTIFFs and water levels come from your GitHub database.</span>
+    <div class="tk-results" id="results" data-size="normal">
+      <div class="tk-resbar"><h2>Results</h2><span class="tk-soft" id="jobmeta">Nothing run yet.</span>
+        <button class="tk-btn ghost sm tk-ressize" type="button" id="ressize" onclick="cycleResults()" aria-label="Resize the results panel">Larger</button></div>
+      <div class="tk-progress" id="progress" hidden><i></i></div>
+      <div class="tk-empty" id="empty">
+        <p><b>Maps appear on the map; graphs and downloads appear here.</b></p>
+        <p>Pick a question in step 3. A run usually takes from several seconds to a few minutes, depending on the area and the number of years.</p>
       </div>
-      <div class="resbar"><h2>Results</h2><span class="muted" id="jobmeta">No job submitted.</span></div>
-      <div class="tabs" id="tabs"></div>
+      <div class="tk-tabs" id="tabs" role="tablist"></div>
       <div id="panels"></div>
     </div>
   </section>
@@ -196,53 +212,97 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
 <script>
 /* ---------- state ---------- */
-const S = {roi:null, analyses:[], stations:[], stationLayer:null, coverage:{},
-           covLayer:null, overlays:{}, layerCtrl:null, apiOK:false, busy:false};
+const S = {roi:null, analyses:[], stations:[], stationLayer:null, stationMarkers:{}, coverage:{},
+           covLayer:null, groups:{}, layerCtrl:null, lyrPanel:null, apiOK:false, busy:false,
+           t0:0, timer:null, jobId:null, drawing:false};
+const $ = id => document.getElementById(id);
 
+/* name, plain-language reading guide */
 const META = {
-  intertidal: ['Intertidal area extents', 'IntertidalDetector — per-year maps + area (km²) time series'],
-  lifespan:   ['Intertidal lifespan hotspot', 'lifespan_v2 — windowed P_II hotspot maps + interval time series'],
-  migration:  ['Channel migration rate', 'ChannelMigrationAnalyzer — migration-rate time series + bank-movement map']
+  intertidal: ['Intertidal extent',
+    'Each map shows one year, split into land, intertidal area and river. The graph shows the intertidal area in km² per year. Years with few usable images are less reliable.'],
+  lifespan:   ['Intertidal lifespan',
+    'The map shows where intertidal land lasts longest. Lifespan is the expected number of years a pixel stays intertidal: 1 / (1 − P_II), where P_II is the chance it is still intertidal the next year.'],
+  migration:  ['Channel movement',
+    'The graph shows how fast the channel banks moved, in metres per year, between consecutive seasons. The map shows the banks of the first and last season. Rates are distances to the nearest new bank, so they are a lower bound.'],
+  tide:       ['Tide coverage',
+    'Grey boxes show the full water-level range measured by the gauge in each season; dots show the water level at each image. Spread is the share of that range the images cover. Below 50%, the intertidal area of that season is probably underestimated. Thin lines show the effect of the assumed image time.']
 };
+const DEFAULTS = {index:'fused', threshold:'otsu', season:'dry', minvalid:50, minD:1, minscenes:2,
+                  mincomp:56, elong:20, banktype:'channel', overpass:'04:05', tunc:30, gaugeutc:6};
+
+/* ---------- small UI helpers ---------- */
+function notify(msg, kind){
+  const n=$('notice'); if(!msg){n.hidden=true;return;}
+  n.className='tk-notice '+(kind||''); n.textContent=msg; n.hidden=false;
+  n.innerHTML=n.innerHTML.replace(/`([^`]+)`/g,'<code>$1</code>');   // `text` shows as code
+}
+function hideWelcome(){ $('welcome').hidden=true; try{localStorage.setItem('dsat-welcome','0');}catch(e){} }
+function resetAdvanced(){ for(const [k,v] of Object.entries(DEFAULTS)) $(k).value=v; }
+function setPill(kind, text){ $('apipill').className='tk-pill '+kind; $('apistat').textContent=text; }
 
 /* ---------- map ---------- */
 const ESRI = ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
               'Esri, Maxar, Earthstar Geographics'];
-let map, base, drawn = new L.FeatureGroup(), drawer;
+let map, base, drawer, drawn = window.L ? new L.FeatureGroup() : null;
 function initMap(){
   map = L.map('map',{zoomControl:true}).setView([22.6,90.5],9);
   base = L.tileLayer(ESRI[0],{maxZoom:18,attribution:ESRI[1]}).addTo(map);
+  const streets = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                              {maxZoom:19, attribution:'© OpenStreetMap contributors'});
   map.addLayer(drawn);
-  S.layerCtrl = L.control.layers({'Esri satellite': base}, {}).addTo(map);
+  S.layerCtrl = L.control.layers({'Satellite image': base, 'Street map': streets}, {},
+                                 {collapsed: true, position:'topright'}).addTo(map);
+  L.control.scale({imperial:false, position:'bottomright'}).addTo(map);
+  const xy = L.control({position:'bottomright'});
+  xy.onAdd = () => { const d=L.DomUtil.create('div','tk-xy'); d.id='xy'; d.textContent='Move over the map'; return d; };
+  xy.addTo(map);
+  map.on('mousemove', e => { $('xy').textContent = `${e.latlng.lat.toFixed(4)}° N  ${e.latlng.lng.toFixed(4)}° E`; });
+  const lp = L.control({position:'topright'});
+  lp.onAdd = () => { const d=L.DomUtil.create('div','tk-lyr'); d.id='lyr';
+    d.innerHTML='<b>Results on the map</b><p class="tk-soft">Run a question to add map layers here.</p>';
+    L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d); return d; };
+  lp.addTo(map);
+  map.on('click', identifyAt);
+  const fit=()=>{ const d=$('lyr'); if(d) d.style.maxHeight=Math.max(160, map.getSize().y-150)+'px'; };
+  map.on('resize', fit); fit();
+  const lg = L.control({position:'bottomleft'});
+  lg.onAdd = () => { const d=L.DomUtil.create('div','tk-legend');
+    d.innerHTML='<b>Map key</b><span><i class="k-region"></i>Area with data</span>'+
+                '<span><i class="k-gauge"></i>Tide gauge</span><span><i class="k-roi"></i>Your area</span>'+
+                '<span class="tk-soft">After a run, click the map to inspect a pixel.</span>';
+    return d; };
+  lg.addTo(map);
   map.on(L.Draw.Event.CREATED, e=>{ drawn.clearLayers(); drawn.addLayer(e.layer); setROI(e.layer); });
+  map.on(L.Draw.Event.DRAWSTOP, ()=>{ $('drawhint').hidden=true; setTimeout(()=>{S.drawing=false;},300); });
 }
 function startDraw(){
-  drawer = new L.Draw.Polygon(map,{shapeOptions:{color:'#F4E7C6',weight:2,fillColor:'#C2AE92',fillOpacity:.18,repeatMode:false}});
-  drawer.enable();
+  if(!map) return;
+  drawer = new L.Draw.Polygon(map,{shapeOptions:{color:'#F4E7C6',weight:2.5,fillColor:'#C2AE92',fillOpacity:.2},repeatMode:false});
+  drawer.enable(); S.drawing=true; $('drawhint').hidden=false; notify('');
 }
 function clearROI(){
-  drawn.clearLayers(); S.roi=null;
-  document.getElementById('bbox').textContent='No ROI drawn — analyses will run on the full GeoTIFF footprint.';
+  if(drawn) drawn.clearLayers(); S.roi=null;
+  $('bbox').textContent='Using the whole data region.';
+  $('step1').classList.remove('done');
 }
 
-/* ---------- ROI (polygon, GeoJSON to the backend) ---------- */
+/* ---------- area (polygon, GeoJSON to the backend) ---------- */
 function setROI(layer){
   const gj = layer.toGeoJSON();
   S.roi = gj.geometry;                      // GeoJSON Polygon, WGS84
-  const ring = gj.geometry.coordinates[0]; // [[lon,lat], …]
+  const ring = gj.geometry.coordinates[0];  // [[lon,lat], …]
   const lats = ring.map(p=>p[1]), lons = ring.map(p=>p[0]);
-  const area = polyAreaKm2(ring.map(p=>[p[1],p[0]]));   // [lat,lon] pairs
-  let txt = `${ring.length-1} vertices\nArea ≈ ${area.toFixed(1)} km²\n` +
-    `W ${Math.min(...lons).toFixed(4)}  S ${Math.min(...lats).toFixed(4)}\n` +
-    `E ${Math.max(...lons).toFixed(4)}  N ${Math.max(...lats).toFixed(4)}`;
-  const cov = S.coverage[document.getElementById('index').value];
+  const area = polyAreaKm2(ring.map(p=>[p[1],p[0]]));
+  let txt = `Your area: about ${area<10?area.toFixed(1):Math.round(area)} km².`;
+  const cov = S.coverage[$('index').value];
   if (cov && cov.bounds){
     const [[s,w],[n,e]] = cov.bounds;
-    const outside = Math.min(...lons) < w || Math.max(...lons) > e ||
-                    Math.min(...lats) < s || Math.max(...lats) > n;
-    if (outside) txt += '\n⚠ part of the polygon lies outside the data region — it will be clipped to the available GeoTIFFs';
+    if (Math.min(...lons)<w || Math.max(...lons)>e || Math.min(...lats)<s || Math.max(...lats)>n)
+      txt += ' Part of it lies outside the area with data; only the part inside is analysed.';
   }
-  document.getElementById('bbox').textContent = txt;
+  $('bbox').textContent = txt;
+  $('step1').classList.add('done');
 }
 function polyAreaKm2(ring){                 // equirectangular shoelace, km²
   const R=6371, d=Math.PI/180;
@@ -256,187 +316,293 @@ function polyAreaKm2(ring){                 // equirectangular shoelace, km²
 /* ---------- backend ---------- */
 function api(){return '';}
 async function checkApi(){
-  const s=document.getElementById('apistat');
   try{
-    const r=await fetch('/health'); const j=await r.json();
+    const j=await (await fetch('/health')).json();
     S.apiOK=true;
-    s.textContent= j.mock ? 'connected · MOCK mode — the gbm_delta toolkit (or its dependencies) is not importable; placeholder figures only. See the server console.'
-                         : 'connected · gbm_delta toolkit live · no Google Earth Engine needed';
+    if (j.mock) setPill('warn','Demo mode: example figures only');
+    else        setPill('ok','Ready');
+    $('apipill').title = j.mock ? 'The analysis package could not be loaded, so results are placeholders. See the command-line window for details.' : 'The analysis engine is running on this computer.';
     plotCoverage(); plotStations();
   }catch(e){
     S.apiOK=false;
-    s.textContent='unreachable — start the backend (python run.py → http://localhost:8000/toolkit.html), then reload this page';
+    setPill('bad','Not connected');
+    notify('The analysis engine is not running. Open a command line in the demo folder, type `python run.py` and press Enter. The toolkit then opens in your browser.','warn');
   }
   gate();
 }
 async function plotCoverage(){
-  const el=document.getElementById('coverage');
+  const el=$('coverage');
   try{
     const j=await (await fetch(api()+'/coverage')).json();
     S.coverage=j.geotiff||{};
-    let boundsAll=null;
-    const rows=[];
+    let boundsAll=null; const rows=[];
     for (const [kind,c] of Object.entries(S.coverage)){
-      if (c && c.bounds){
-        const label = kind==='mndwi' ? 'MNDWI GeoTIFFs' : kind==='fused' ? 'Adapted index (MNDWI+AEI)/2 GeoTIFFs' : 'Datewise land/water GeoTIFFs';
-        const yrs=(c.years||[]).join(', ')||'—';
-        const rect=L.rectangle(c.bounds,{color:'#75895C',weight:1.6,dashArray:'7 5',fillColor:'#9CAB8A',fillOpacity:.07});
-        rect.bindPopup(`<b>${label}</b><br>${c.n_scenes||0} scene(s) · years: ${yrs}`);
-        if(!S.covLayer){S.covLayer=L.layerGroup().addTo(map);S.layerCtrl.addOverlay(S.covLayer,'Data region (GeoTIFFs)');}
-        rect.addTo(S.covLayer);
-        boundsAll = boundsAll ? boundsAll.extend(L.latLngBounds(c.bounds)) : L.latLngBounds(c.bounds);
-        rows.push(`${kind}: ${c.n_scenes||0} scene(s), ${yrs}`);
-      }
+      if (!(c && c.bounds)) continue;
+      const label = kind==='mndwi' ? 'MNDWI images' : kind==='fused' ? 'Combined MNDWI + AWEI images' : 'Land/water images';
+      const yrs=(c.years||[]);
+      const desc=`${c.n_scenes||0} images${yrs.length?`, ${yrs[0]}–${yrs[yrs.length-1]}`:''}`;
+      rows.push(`${label}: ${desc}`);
+      if(!map) continue;                    // text still useful without the map
+      const rect=L.rectangle(c.bounds,{color:'#75895C',weight:1.8,dashArray:'7 5',fillColor:'#9CAB8A',fillOpacity:.07,interactive:false});
+      if(!S.covLayer){S.covLayer=L.layerGroup().addTo(map);S.layerCtrl.addOverlay(S.covLayer,'Area with data');}
+      rect.addTo(S.covLayer);
+      boundsAll = boundsAll ? boundsAll.extend(L.latLngBounds(c.bounds)) : L.latLngBounds(c.bounds);
     }
-    if(boundsAll){ map.fitBounds(boundsAll.pad(.15)); }
-    el.textContent = rows.length ? 'GeoTIFF coverage (drawn on the map):\n' + rows.join('\n') + '\nWater levels: 10 gauge stations (dots)'
-                                 : 'No GeoTIFF coverage reported by the backend.';
+    if(boundsAll) map.fitBounds(boundsAll.pad(.15));
+    const ng = (j.stations||[]).length;
+    el.textContent = rows.length ? rows.join('\n') + (ng?`\nWater levels: ${ng} tide gauges`:'')
+                                 : 'No image coverage was reported.';
     showAvail();
   }catch(e){
-    el.textContent='Coverage unavailable (backend or GitHub API unreachable) — analyses still run, but the map shows no data outline.';
+    el.textContent='The data region could not be loaded. Analyses still run, but the map shows no outline.';
   }
 }
 function showAvail(){
-  const el=document.getElementById('avail'); if(!el)return;
-  const m=S.coverage.mndwi, f=S.coverage.fused;
-  el.textContent = `MNDWI years: ${m&&m.years?m.years.join(', '):'?'}\nFused index years: ${f&&f.years?f.years.join(', '):'?'}`;
+  const c=S.coverage[$('index').value]; const yrs=c&&c.years||[];
+  if(!yrs.length){ $('avail').textContent='Year coverage unknown.'; return; }
+  $('avail').textContent=`Images exist for ${yrs.length} years between ${yrs[0]} and ${yrs[yrs.length-1]}.`;
+  $('y0').min=$('y1').min=yrs[0]; $('y0').max=$('y1').max=yrs[yrs.length-1];
+  if(+$('y0').value<yrs[0]) $('y0').value=yrs[0];
+  if(+$('y1').value>yrs[yrs.length-1]) $('y1').value=yrs[yrs.length-1];
 }
 async function plotStations(){
-  if(S.stations.length) return;
+  if(S.stations.length || !map) return;
   try{
-    const r=await fetch(api()+'/stations'); const j=await r.json();
+    const j=await (await fetch(api()+'/stations')).json();
     if(!j.stations || !j.stations.length) return;
     S.stations=j.stations;
-    S.stationLayer=L.layerGroup(S.stations.map(st=>
-      L.circleMarker([st.lat,st.lon],{radius:5,color:'#9E5A41',weight:1.5,
-        fillColor:'#C2AE92',fillOpacity:.95,className:'hydro-station'})
-        .bindPopup(`<b>${st.name}</b><br>${st.river||'GBM hydro database'}<br>${st.tidal||''}<br>Water-level readings auto-fetched`)))
+    S.stationLayer=L.layerGroup(S.stations.map(st=>{
+      const m=L.circleMarker([st.lat,st.lon],{radius:6,color:'#9E5A41',weight:2,fillColor:'#F5F0E6',fillOpacity:1,bubblingMouseEvents:false})
+        .bindPopup(`<b>${st.name}</b><br>Tide gauge${st.river?' on the '+st.river:''}<br>${st.tidal||''}`)
+        .bindTooltip(st.name,{direction:'top'});
+      S.stationMarkers[st.name]=m; return m;}))
       .addTo(map);
     S.layerCtrl.addOverlay(S.stationLayer,'Tide gauges');
-  }catch(e){/* map still works without the station layer */}
+  }catch(e){/* map still works without the gauges */}
 }
 function buildSpec(analyses){
   return {
-    roi:S.roi,                              // GeoJSON Polygon or null
-    index:document.getElementById('index').value,
-    threshold:document.getElementById('threshold').value,
-    years:[+y0.value,+y1.value],
-    minScenes:+document.getElementById('minscenes').value||2,
-    pixelSizeM:+document.getElementById('pxm').value||30,
-    minComponentPx:+document.getElementById('mincomp').value||56,
-    elongation:+document.getElementById('elong').value||20,
+    roi:S.roi, index:$('index').value, threshold:$('threshold').value,
+    years:[+$('y0').value,+$('y1').value],
+    minScenes:+$('minscenes').value||2,
+    minComponentPx:+$('mincomp').value||56, elongation:+$('elong').value||20,
+    season:$('season').value, minValidFrac:(+$('minvalid').value||50)/100,
+    minAshmanD:+$('minD').value, bankType:$('banktype').value,
+    overpassUTC:$('overpass').value||'04:05', timeUncertMin:+$('tunc').value,
+    gaugeUtcOffsetH:+$('gaugeutc').value,
     analyses:analyses
   };
 }
 function gate(){
   const on = S.apiOK && !S.busy;
-  ['intertidal','lifespan','migration','all'].forEach(k=>{
-    const b=document.getElementById('btn-'+k); if(!b)return;
-    b.style.opacity = on?1:.5;
-    b.style.pointerEvents = on?'auto':'none';
-  });
+  ['intertidal','lifespan','migration','tide','all'].forEach(k=>{ const b=$('btn-'+k); if(b) b.disabled=!on; });
 }
 
 /* ---------- run + results ---------- */
 function renderTabs(analyses){
-  const tabs=document.getElementById('tabs'), panels=document.getElementById('panels');
-  tabs.innerHTML='';panels.innerHTML='';
+  const tabs=$('tabs'), panels=$('panels');
+  tabs.innerHTML=''; panels.innerHTML=''; $('empty').hidden=true;
   analyses.forEach((a,i)=>{
-    const t=document.createElement('span');t.className='tab'+(i===0?' on':'');t.textContent=META[a][0];
-    t.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
-      document.querySelectorAll('.panel').forEach(x=>x.classList.remove('on'));
-      t.classList.add('on');document.getElementById('p_'+a).classList.add('on');};
+    const t=document.createElement('button'); t.type='button'; t.setAttribute('role','tab');
+    t.className='tk-tab'+(i===0?' on':''); t.textContent=META[a][0];
+    t.onclick=()=>{document.querySelectorAll('.tk-tab').forEach(x=>x.classList.remove('on'));
+      document.querySelectorAll('.tk-panel').forEach(x=>x.classList.remove('on'));
+      t.classList.add('on'); $('p_'+a).classList.add('on');};
     tabs.appendChild(t);
-    const p=document.createElement('div');p.className='panel'+(i===0?' on':'');p.id='p_'+a;
-    p.innerHTML=`<div class="status" id="st_${a}">${META[a][1]} — submitting…</div>
+    const p=document.createElement('div'); p.className='tk-panel'+(i===0?' on':''); p.id='p_'+a;
+    p.innerHTML=`<div class="tk-status" id="st_${a}">Working on it…</div>
+                 <p class="tk-read"><b>How to read this.</b> ${META[a][1]}</p>
                  <div id="figs_${a}"></div><div id="files_${a}"></div>`;
     panels.appendChild(p);
   });
 }
 async function submit(analyses){
-  if(!S.apiOK){alert('Backend not connected — start it with `python run.py` and open http://localhost:8000/toolkit.html.');return;}
-  if(S.busy){alert('A job is already running — wait for it to finish.');return;}
+  if(!S.apiOK){ notify('The analysis engine is not connected yet. See the message above the steps.','warn'); return; }
+  if(S.busy) return;
+  let y0=+$('y0').value, y1=+$('y1').value;
+  if(y0>y1){ [y0,y1]=[y1,y0]; $('y0').value=y0; $('y1').value=y1; }
+  if(y0===y1 && analyses.some(a=>a==='lifespan'||a==='migration')){
+    notify('Lifespan and channel movement compare years. Choose an end year later than the start year.','warn'); return;
+  }
+  notify('');
   S.busy=true; S.analyses=analyses; gate();
   renderTabs(analyses);
-  document.getElementById('jobmeta').textContent=analyses.join(' · ')+' · submitting…';
-  document.querySelector('.results').scrollIntoView({behavior:'smooth'});
+  $('progress').hidden=false; S.t0=Date.now();
+  clearInterval(S.timer); S.timer=setInterval(()=>{ $('jobmeta').textContent=`Running… ${Math.round((Date.now()-S.t0)/1000)} s`; },1000);
+  clearResultLayers();
+  if(innerWidth < 980) $('results').scrollIntoView({behavior:'smooth'});
   try{
-    const r=await fetch(api()+'/jobs',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(buildSpec(analyses))});
+    const r=await fetch(api()+'/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(buildSpec(analyses))});
     const j=await r.json();
-    document.getElementById('jobmeta').textContent=`job ${j.job_id}`;
-    pollJob(j.job_id);
+    S.jobId=j.job_id; pollJob(j.job_id);
   }catch(e){
-    const st=document.getElementById('st_'+analyses[0]);
-    if(st){st.className='status warn';st.textContent='Submit failed: '+e.message;}
-    S.busy=false; gate();
+    const st=$('st_'+analyses[0]);
+    if(st){ st.className='tk-status warn'; st.textContent='The request could not be sent: '+e.message; }
+    finish('Not started');
   }
+}
+function finish(text){
+  S.busy=false; gate(); clearInterval(S.timer); $('progress').hidden=true; $('jobmeta').textContent=text;
 }
 async function pollJob(jid){
   try{
-    const r=await fetch(api()+'/jobs/'+jid); const j=await r.json();
+    const j=await (await fetch(api()+'/jobs/'+jid)).json();
     (j.results?Object.entries(j.results):[]).forEach(([a,res])=>renderResult(a,res));
-    if(j.status==='running'||j.status==='queued'){
-      document.getElementById('jobmeta').textContent=`job ${jid} · ${j.status}…`;
-      setTimeout(()=>pollJob(jid),2500);
-    }else{
-      S.busy=false; gate();
-      document.getElementById('jobmeta').textContent=`job ${jid} · ${j.status}`;
-      if(j.log&&j.log.length){
-        const d=document.createElement('details');d.className='logbox';
-        d.innerHTML=`<summary>Backend log (${j.log.length} lines)</summary><pre>${j.log.map(x=>x.replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]))).join('\n')}</pre>`;
-        document.getElementById('panels').appendChild(d);
-      }
+    if(j.status==='running'||j.status==='queued'){ setTimeout(()=>pollJob(jid),2500); return; }
+    const secs=Math.round((Date.now()-S.t0)/1000);
+    finish(j.status==='done'||j.status==='ok' ? `Finished in ${secs} s` : `Stopped: ${j.status} (after ${secs} s)`);
+    if(j.log&&j.log.length){
+      const d=document.createElement('details'); d.className='tk-log';
+      d.innerHTML=`<summary>Technical log (${j.log.length} lines)</summary><pre>${j.log.map(x=>x.replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]))).join('\n')}</pre>`;
+      $('panels').appendChild(d);
     }
-  }catch(e){setTimeout(()=>pollJob(jid),4000);}
+  }catch(e){ setTimeout(()=>pollJob(jid),4000); }
 }
 function renderResult(a,res){
-  const st=document.getElementById('st_'+a); if(!st)return;
-  const s=res.status||'…';
-  st.className='status '+(/^ok/.test(s)?'ok':'warn');
-  st.textContent=s;
+  const st=$('st_'+a); if(!st) return;
+  const s=res.status||'Working on it…', ok=/^ok/.test(s);
+  st.className='tk-status '+(ok?'ok':(res.status?'warn':''));
+  st.textContent= ok ? 'Done. ' + (s.replace(/^ok( \(mock\))?\s*(—\s*)?/, '') || (/mock/.test(s) ? 'Example output only.' : ''))
+                     : (res.status ? 'Please check: ' : '') + s;
 
-  const figs=document.getElementById('figs_'+a);
+  const figs=$('figs_'+a);
   if(figs){
     figs.innerHTML='';
+    const ovs=(res.layers||[]).filter(ly=>ly&&ly.png&&ly.kind==='overlay');
+    if(ovs.length){
+      const n=document.createElement('p'); n.className='tk-onmap';
+      n.innerHTML=`<b>${[...new Set(ovs.map(o=>o.group))].join(', ')}</b> added to the map. Use <b>Results on the map</b> (top right) to change the year or opacity, and click the map to inspect a pixel.`;
+      figs.appendChild(n);
+      addResultLayers(ovs);
+    }
     (res.layers||[]).forEach(ly=>{
-      if(!ly||!ly.png)return;
-      const fig=document.createElement('div');fig.className='figwrap';
-      const kindChip = ly.kind==='graph' ? '<span class="chipfig graph">time series</span>'
-                                         : '<span class="chipfig">map</span>';
-      fig.innerHTML=`<div class="fighead">${ly.name||''} ${kindChip}</div>
-                     <img src="${api()+ly.png}" loading="lazy" alt="${ly.name||''}">`;
+      if(!ly||!ly.png||ly.kind==='overlay') return;
+      const fig=document.createElement('figure'); fig.className='tk-fig';
+      fig.innerHTML=`<figcaption><span class="tk-chip graph">Graph</span> ${ly.name||''}</figcaption><img src="${api()+ly.png}" loading="lazy" alt="${ly.name||''}">`;
       figs.appendChild(fig);
-      if(ly.bounds) addOverlay(a,ly);
     });
+    if(res.stations) colourGauges(res.stations);
   }
-  const fl=document.getElementById('files_'+a);
+  const fl=$('files_'+a);
   if(fl){
     const files=(res.files||[]).filter(Boolean).filter(f=>/\.(tif|csv)$/i.test(f));
-    if(files.length){
-      let html=`<div class="fighead">Outputs</div><div class="dlinks">`;
-      files.slice(0,12).forEach(f=>{
-        html+=`<a href="${api()+f}" target="_blank">⬇ ${decodeURIComponent(f.split('/').pop().split('?')[0])}</a>`;
-      });
-      if(files.length>12)html+=`<span class="muted" style="align-self:center">+${files.length-12} more</span>`;
-      html+='</div>';
-      fl.innerHTML=html;
-    }else{fl.innerHTML='';}
+    if(!files.length){ fl.innerHTML=''; return; }
+    let html=`<details class="tk-dl"><summary>Download the data (${files.length} files)</summary>
+      <p class="tk-hint">.csv files open in Excel. .tif files are map layers for QGIS or ArcGIS.</p><div class="tk-dlinks">`;
+    files.slice(0,12).forEach(f=>{
+      html+=`<a href="${api()+f}" target="_blank" download>${decodeURIComponent(f.split('/').pop().split('?')[0])}</a>`;
+    });
+    if(files.length>12) html+=`<span class="tk-soft">and ${files.length-12} more</span>`;
+    fl.innerHTML=html+'</div></details>';
   }
 }
-function addOverlay(a,ly){
-  if(!window.L||!map)return;
-  if(!S.overlays[a]){
-    S.overlays[a]=L.layerGroup().addTo(map);
-    S.layerCtrl.addOverlay(S.overlays[a],META[a][0]);
-  }
-  L.imageOverlay(api()+ly.png, ly.bounds, {opacity:.7, interactive:false}).addTo(S.overlays[a]);
+/* ---------- result layers on the map (GIS) ---------- */
+function clearResultLayers(){
+  Object.values(S.groups).forEach(g=>{ if(g.ov) map && map.removeLayer(g.ov); });
+  S.groups={}; renderLayerPanel();
+}
+function addResultLayers(ovs){
+  if(!map) return;
+  let changed=false;
+  ovs.forEach(o=>{
+    let g=S.groups[o.group];
+    if(!g){
+      // one result layer visible at a time by default (no stacked overlays)
+      const noneOn=!Object.values(S.groups).some(x=>x.on);
+      g=S.groups[o.group]={name:o.group, frames:[], idx:0, opacity:.8, on:noneOn && !/frequency|by season|by interval/i.test(o.group),
+                           legend:o.legend, ov:null};
+    }
+    if(!g.frames.some(f=>f.label===o.label)){ g.frames.push({label:o.label, url:api()+o.png, bounds:o.bounds}); changed=true; }
+  });
+  if(!changed) return;                      // polling repeats results: keep sliders untouched
+  Object.values(S.groups).forEach(g=>{
+    g.frames.sort((a,b)=>String(a.label).localeCompare(String(b.label),undefined,{numeric:true}));
+    g.idx=Math.min(g.idx, g.frames.length-1);
+    if(!g.ov){ const f=g.frames[g.idx];
+      g.ov=L.imageOverlay(f.url, f.bounds, {opacity:g.opacity, interactive:false});
+      if(g.on) g.ov.addTo(map); }
+  });
+  renderLayerPanel();
+}
+function showFrame(name, idx){
+  const g=S.groups[name]; if(!g) return;
+  g.idx=(idx+g.frames.length)%g.frames.length; const f=g.frames[g.idx];
+  g.ov.setUrl(f.url); g.ov.setBounds(L.latLngBounds(f.bounds));
+  const lab=document.querySelector(`[data-yl="${CSS.escape(name)}"]`); if(lab) lab.textContent=f.label;
+  const sl=document.querySelector(`[data-ys="${CSS.escape(name)}"]`); if(sl) sl.value=g.idx;
+}
+function legendHTML(lg){
+  if(!lg) return '';
+  if(Array.isArray(lg)) return '<div class="tk-lg">'+lg.map(e=>`<span><i style="background:${e.color}${e.color==='transparent'?';border:1px dashed #8a948f':''}"></i>${e.label}</span>`).join('')+'</div>';
+  return `<div class="tk-lg"><div class="tk-grad" style="background:linear-gradient(90deg,${lg.gradient.join(',')})"></div>`+
+         `<div class="tk-gradlab"><span>${lg.min}</span><span>${lg.unit}</span><span>${lg.max}</span></div></div>`;
+}
+function renderLayerPanel(){
+  const d=$('lyr'); if(!d) return;
+  const gs=Object.values(S.groups);
+  if(!gs.length){ d.innerHTML='<b>Results on the map</b><p class="tk-soft">Run a question to add map layers here.</p>'; return; }
+  d.innerHTML='<b>Results on the map</b>'+gs.map(g=>{
+    const n=g.name.replace(/"/g,'&quot;'), many=g.frames.length>1;
+    return `<div class="tk-lg-item">
+      <label class="tk-lg-head"><input type="checkbox" ${g.on?'checked':''} onchange="toggleGroup('${n}',this.checked)"> ${g.name}</label>
+      ${many?`<div class="tk-yr"><button type="button" onclick="showFrame('${n}',S.groups['${n}'].idx-1)" aria-label="Previous">‹</button>
+        <input type="range" min="0" max="${g.frames.length-1}" value="${g.idx}" data-ys="${n}" oninput="showFrame('${n}',+this.value)" aria-label="Year">
+        <button type="button" onclick="showFrame('${n}',S.groups['${n}'].idx+1)" aria-label="Next">›</button>
+        <span class="tk-yl" data-yl="${n}">${g.frames[g.idx].label}</span></div>`
+        :`<div class="tk-yr"><span class="tk-yl">${g.frames[0].label}</span></div>`}
+      <label class="tk-op">Opacity <input type="range" min="0" max="1" step="0.05" value="${g.opacity}" oninput="setOpacity('${n}',+this.value)"></label>
+      ${g.on?legendHTML(g.legend):''}
+    </div>`;}).join('')+'<p class="tk-soft">Click the map to inspect a pixel.</p>';
+}
+function toggleGroup(name,on){ const g=S.groups[name]; g.on=on; on?g.ov.addTo(map):map.removeLayer(g.ov); renderLayerPanel(); }
+function setOpacity(name,v){ const g=S.groups[name]; g.opacity=v; g.ov.setOpacity(v); }
+
+/* click on the map: values of every season at that pixel */
+const CLASS_COL={Land:'#d9c7a3', River:'#0B3C5D', Intertidal:'#D9A441', 'No data':'#BEBEBE'};
+async function identifyAt(e){
+  if(S.drawing || !S.jobId || S.busy) return;
+  const {lat,lng}=e.latlng;
+  const pop=L.popup({maxWidth:320}).setLatLng(e.latlng).setContent('Reading pixel…').openOn(map);
+  try{
+    const j=await (await fetch(`/jobs/${S.jobId}/identify?lat=${lat}&lon=${lng}`)).json();
+    if(!j.inside){ pop.setContent(`<b>${lat.toFixed(4)}° N, ${lng.toFixed(4)}° E</b><br>Outside the analysed area.`); return; }
+    const rows=j.seasons.map(r=>`<tr><td>${r.year}</td><td><i class="tk-dot" style="background:${CLASS_COL[r.class]||'#ccc'}"></i>${r.class}</td>`+
+      `<td>${r.freq==null?'–':Math.round(100*r.freq)+'%'}</td><td>${r.n_images??'–'}</td></tr>`).join('');
+    pop.setContent(`<b>${lat.toFixed(4)}° N, ${lng.toFixed(4)}° E</b>
+      <div class="tk-strip">${j.seasons.map(r=>`<i title="${r.year}: ${r.class}" style="background:${CLASS_COL[r.class]||'#ccc'}"></i>`).join('')}</div>
+      <table class="tk-pt"><tr><th>Season</th><th>State</th><th>Wet</th><th>Images</th></tr>${rows}</table>`+
+      (j.lifespan_yr!=null?`<p>Intertidal lifespan here: <b>${j.lifespan_yr} yr</b></p>`:'')+
+      `<p class="tk-soft">Wet = share of the season's images in which the pixel was water.</p>`);
+  }catch(err){ pop.setContent('Could not read this pixel.'); }
+}
+
+/* tide gauges coloured by how much of the tide range the images cover */
+function colourGauges(list){
+  list.forEach(st=>{
+    const m=S.stationMarkers[st.name]; if(!m) return;
+    const sp=st.mean_spread, col= sp==null?'#9aa3a8': sp>=0.5?'#4F772D':'#C8553D';
+    m.setStyle({radius:9, color:'#fff', weight:2, fillColor:col, fillOpacity:1});
+    const rows=st.seasons.map(r=>`<tr><td>${r.year}</td><td>${r.spread==null?'–':Math.round(100*r.spread)+'%'}</td>`+
+      `<td>${r.low==null?'–':Math.round(100*r.low)+'%'}</td><td>${r.high==null?'–':Math.round(100*r.high)+'%'}</td><td>${r.adequate?'✓':'–'}</td></tr>`).join('');
+    m.setPopupContent(`<b>${st.name}</b><br>Mean tidal spread seen by images: <b>${sp==null?'no data':Math.round(100*sp)+'%'}</b>
+      <table class="tk-pt"><tr><th>Season</th><th>Spread</th><th>Missed low</th><th>Missed high</th><th>OK</th></tr>${rows}</table>
+      <p class="tk-soft">Green ≥ 50% of the gauge range covered; red below.</p>`);
+  });
+}
+
+/* results panel size: normal → large → collapsed */
+function cycleResults(){
+  const r=$('results'), next={normal:'large', large:'small', small:'normal'}[r.dataset.size];
+  r.dataset.size=next; $('ressize').textContent={normal:'Larger', large:'Smaller', small:'Show'}[next];
+  if(map) setTimeout(()=>map.invalidateSize(),250);
 }
 
 window.addEventListener('load',()=>{
-  if(window.L){initMap();} else {document.getElementById('map').innerHTML='<div style="padding:20px;color:#9c8a6c">Map library blocked in this preview — it loads normally when the page is served by the backend.</div>';}
-  gate();
-  checkApi();
+  try{ if(localStorage.getItem('dsat-welcome')==='0') $('welcome').hidden=true; }catch(e){}
+  if(window.L){ initMap(); }
+  else { $('map').innerHTML='<div class="tk-maperr">The map could not load. Check the internet connection and reload the page.</div>'; }
+  $('index').addEventListener('change', showAvail);
+  gate(); checkApi();
 });
 </script>
 </body>

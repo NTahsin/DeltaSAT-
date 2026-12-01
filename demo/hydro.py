@@ -124,7 +124,7 @@ def load_station_csv(path: Path):
     dt = pd.to_datetime(raw.iloc[:, 0], dayfirst=True, errors="coerce")
     wl = pd.to_numeric(raw.iloc[:, 1], errors="coerce")
     s = pd.Series(wl.to_numpy(), index=dt)
-    s = s[dt.notna()]
+    s = s[dt.notna().to_numpy()]
     s.index.name = "datetime"
     return s[~s.index.duplicated(keep="first")].sort_index()
 
