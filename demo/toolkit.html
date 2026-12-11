@@ -33,7 +33,7 @@
       <button class="tk-x" type="button" aria-label="Hide introduction" onclick="hideWelcome()">×</button>
       <h2>Explore how the delta changes</h2>
       <p>An interactive map of the Lower Meghna estuary. See how tidal flats and river channels have changed, using satellite images and tide-gauge records. Results appear as map layers you can step through by year and click to inspect. You don't need any GIS experience.</p>
-      <ol><li>Choose an area</li><li>Choose the years</li><li>Ask a question</li></ol>
+      <ol><li>Choose an area</li><li>Choose the years</li><li>Analysitical inventory</li></ol>
     </section>
 
     <div class="tk-notice" id="notice" role="alert" hidden></div>
@@ -62,12 +62,12 @@
 
     <!-- Step 3 -->
     <section class="tk-step" id="step3">
-      <h3><span class="tk-num">3</span> Ask a question</h3>
+      <h3><span class="tk-num">3</span> Analysitical inventory</h3>
 
       <article class="tk-q q-inter">
-        <h4>How much intertidal land is there each year?
+        <h4>Intertidal geometry: areal extent and elevation
           <button class="tk-tip" type="button" data-tip="Intertidal land floods at high tide and dries at low tide, such as mudflats and sandbars." aria-label="What is intertidal land?">?</button></h4>
-        <p>You get a map for each year and a graph of the intertidal area in km².</p>
+        <p>You get a map for each year and a graph of the intertidal area in km², elevation in m (meters).</p>
         <div class="tk-qfoot">
           <a href="intertidal.html" target="_blank">How this is calculated</a>
           <button class="tk-btn sm" type="button" id="btn-intertidal" onclick="submit(['intertidal'])">Show extent</button>
@@ -75,9 +75,9 @@
       </article>
 
       <article class="tk-q q-life">
-        <h4>How long does intertidal land last?
+        <h4>Intertidal lifespan
           <button class="tk-tip" type="button" data-tip="Lifespan is the average number of years a patch stays intertidal before it becomes land or river." aria-label="What is lifespan?">?</button></h4>
-        <p>You get a map of where intertidal land lasts longest and a graph over time.</p>
+        <p>You get a map of where intertidal land lasts longest and a graph over time per year.</p>
         <div class="tk-qfoot">
           <a href="markov.html" target="_blank">How this is calculated</a>
           <button class="tk-btn sm" type="button" id="btn-lifespan" onclick="submit(['lifespan'])">Show lifespan</button>
@@ -85,7 +85,7 @@
       </article>
 
       <article class="tk-q q-mig">
-        <h4>How fast are the channels moving?
+        <h4>Channel migration
           <button class="tk-tip" type="button" data-tip="Channel migration is how far the river banks shift sideways, in metres per year." aria-label="What is channel migration?">?</button></h4>
         <p>You get a graph of bank movement in metres per year and a map of where banks moved.</p>
         <div class="tk-qfoot">
@@ -95,7 +95,7 @@
       </article>
 
       <article class="tk-q q-tide">
-        <h4>Do the images capture the full tide?
+        <h4>Tide range capture
           <button class="tk-tip" type="button" data-tip="Satellites pass at about the same time of day, so they can miss the highest or lowest tides. This compares the water level at each image's time with the full range measured by the tide gauges." aria-label="About tide coverage">?</button></h4>
         <p>You get the water level at each image against the gauge's full range, and the share of the tide range the images cover per season.</p>
         <div class="tk-qfoot">
