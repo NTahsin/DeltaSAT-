@@ -1,0 +1,78 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Water level, tide range capture &amp; water-surface profile — DeltaSAT</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,400;0,500;0,600;1,400&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="theme.css">
+</head><body>
+<header><div class="wrap"><nav>
+  <a class="brand" href="index.html">
+    <svg width="26" height="26" viewBox="0 0 26 26"><path d="M3 19c5-1 6-7 11-7s7 5 9 4" fill="none" stroke="#5F7B86" stroke-width="2.4" stroke-linecap="round"/><path d="M3 13c5-1 6-6 11-6s7 4 9 3" fill="none" stroke="#9CAB8A" stroke-width="2.4" stroke-linecap="round" opacity=".85"/><circle cx="13" cy="13" r="12" fill="none" stroke="#C2AE92" stroke-width="1.4"/></svg>
+    DeltaSAT
+  </a>
+  <div class="navlinks">
+    <a href="index.html#capabilities">Capabilities</a>
+    <a href="index.html#methods">Methods</a>
+    <a href="index.html#data">Data &amp; engine</a>
+    <a href="toolkit.html" class="btn">Launch toolkit →</a>
+  </div>
+</nav></div></header>
+<section class="mhero"><div class="wrap">
+  <p class="crumb"><a href="index.html#methods">Methods</a> &nbsp;/&nbsp; Water level, tide range capture &amp; water-surface profile</p>
+  <h1 class="rise">Water level, tide range capture &amp; water-surface profile</h1>
+  <p class="sub rise" style="animation-delay:.1s">Tide-gauge records give the water level at each image time, test whether the images capture the full tide, and define the water surface used for intertidal elevation.</p>
+  <div class="mtags chips"><span class="chip">Tide range capture</span><span class="chip">Profile interpolation</span><span class="chip">Leave-one-out RMSE</span></div>
+</div></section>
+<section class="block"><div class="wrap prose">
+  <h3>Water level at the image time</h3>
+  <p>Each gauge record is interpolated in time with a local cubic spline; gaps longer than 180 min are not bridged. Gauge clocks are Bangladesh Standard Time (UTC+6). Image acquisition times are not in the database: unless a <code>scene_times.csv</code> is supplied, 04:05 UTC is assumed and the result is repeated at ± 30 min.</p>
+  <h3>Tide range capture</h3>
+  <p>Landsat revisits every 16 days per satellite at about 10:00 local time, close to the 14.8-day spring–neap cycle, so the tide stage at overpass shifts only about 1 h per revisit. Following Bishop-Taylor et al. (2019), the levels <i class="v">h</i> at image times are compared with the gauge's observed range <i class="v">H</i> in the same season:</p>
+  <div class="eqn"><span class="lbl">Per gauge and season</span>
+    spread = (<i class="v">h</i><sub>max</sub> − <i class="v">h</i><sub>min</sub>) / (<i class="v">H</i><sub>max</sub> − <i class="v">H</i><sub>min</sub>)<br>
+    low offset = (<i class="v">h</i><sub>min</sub> − <i class="v">H</i><sub>min</sub>) / (<i class="v">H</i><sub>max</sub> − <i class="v">H</i><sub>min</sub>) &nbsp;·&nbsp;
+    high offset = (<i class="v">H</i><sub>max</sub> − <i class="v">h</i><sub>max</sub>) / (<i class="v">H</i><sub>max</sub> − <i class="v">H</i><sub>min</sub>)
+  </div>
+  <p>A season is adequately sampled when the gauge covers ≥ 75% of it, it has ≥ 2 images and the spread is ≥ 0.5.</p>
+  <h3>Water-surface profile</h3>
+  <p>Gauges are placed on an along-channel axis: the first principal axis of their positions, with <i class="v">s</i> = 0 at the most seaward gauge and <i class="v">s</i> increasing upstream. Gauges less than 1 km apart on this axis are averaged. At each image time the levels are interpolated along <i class="v">s</i> with one of four methods; beyond the outermost gauges the end value is held (except for kriging).</p>
+  <table class="spec">
+    <tr><th>Linear (default)</th><td>Piecewise linear between neighbouring gauges</td></tr>
+    <tr><th>Nearest neighbour</th><td>Level of the nearest gauge</td></tr>
+    <tr><th>Cubic spline</th><td>Natural cubic spline through all gauges (≥ 3)</td></tr>
+    <tr><th>Ordinary kriging</th><td>Exponential semivariogram γ(<i class="v">h</i>) = <i class="v">c</i><sub>0</sub> + <i class="v">c</i><sub>1</sub>[1 − exp(−3<i class="v">h</i>/<i class="v">a</i>)], fitted to semivariances pooled over all image times (Cressie, 1993)</td></tr>
+  </table>
+  <h3>Accuracy: leave-one-out RMSE</h3>
+  <p>Each gauge lying between the others is left out in turn and predicted from the rest, at every image time. End gauges are not scored, because that would test extrapolation.</p>
+  <div class="eqn"><span class="lbl">Per method</span>RMSE = √[ (1/<i class="v">n</i>) Σ<sub>t</sub> Σ<sub>j</sub> ( ẑ<sub>−j</sub>(<i class="v">s</i><sub>j</sub>, <i class="v">t</i>) − <i class="v">z</i><sub>j</sub>(<i class="v">t</i>) )² ] &nbsp;· also MAE, bias and RMSE per gauge</div>
+  <p>The RMSE of the selected method is the water-level uncertainty σ<sub>η</sub> used for <a href="intertidal.html">intertidal elevation</a>.</p>
+  <table class="spec">
+    <tr><th>Outputs</th><td><code>tide_at_image_times.csv</code>, <code>tide_coverage_by_season.csv</code>, <code>water_surface_profiles.csv</code>, <code>gauge_levels_at_images.csv</code>, <code>gauge_chainage.csv</code>, <code>profile_rmse.csv</code>, <code>profile_rmse_by_station.csv</code>, <code>kriging_variogram.csv</code></td></tr>
+  </table>
+  <h3>Limitations</h3>
+  <ul>
+    <li>With few gauges the RMSE rests on few interior points; report <i class="v">n</i>.</li>
+    <li>Gauges on parallel channels are projected onto one axis; differences between channels appear as interpolation error.</li>
+    <li>All gauges must share one vertical datum.</li>
+  </ul>
+  <h3>References</h3>
+  <ol class="refs">
+    <li>Bishop-Taylor, R., Sagar, S., Lymburner, L. &amp; Beaman, R.J. (2019). Between the tides: modelling the elevation of Australia's exposed intertidal zone at continental scale. <em>Estuarine, Coastal and Shelf Science</em>, 223, 115–128.</li>
+    <li>Cressie, N. (1993). <em>Statistics for Spatial Data</em> (revised ed.). Wiley, New York.</li>
+  </ol>
+</div></section>
+<footer><div class="wrap">
+  <div class="fcol">
+    <div class="brand" style="display:flex;align-items:center;gap:10px;font-family:"Roboto",sans-serif;font-weight:700;font-size:1.12rem">
+      <svg width="24" height="24" viewBox="0 0 26 26"><path d="M3 19c5-1 6-7 11-7s7 5 9 4" fill="none" stroke="#9CAB8A" stroke-width="2.4" stroke-linecap="round"/><path d="M3 13c5-1 6-6 11-6s7 4 9 3" fill="none" stroke="#C7D2D7" stroke-width="2.4" stroke-linecap="round"/><circle cx="13" cy="13" r="12" fill="none" stroke="#C2AE92" stroke-width="1.4"/></svg>
+      DeltaSAT
+    </div>
+    <p style="max-width:30ch;color:#aeb8b3">An open-source Python WebGIS toolkit for intertidal and channel change in the Bengal delta.</p>
+  </div>
+  <div class="fcol"><h4>Methods</h4><a href="water-indices.html">Water index &amp; Otsu</a><a href="river-extraction.html">River mask</a><a href="water-level.html">Water level &amp; tides</a></div>
+  <div class="fcol"><h4></h4><a href="intertidal.html">Intertidal extent &amp; elevation</a><a href="markov.html">Markov lifespan</a><a href="migration.html">Migration rates</a></div>
+  <div class="fcol"><h4>Toolkit</h4><a href="index.html">Home</a><a href="index.html#capabilities">Capabilities</a><a href="toolkit.html">Launch</a></div>
+</div>
+<div class="wrap fine">© 2026 DeltaSAT · educational webGIS toolkit for delta morphodynamics.</div>
+</footer>
+</body></html>

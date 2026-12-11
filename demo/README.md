@@ -29,8 +29,10 @@ three analyses (or all). Everything is fetched from
 | Button | Analysis id | Method |
 |---|---|---|
 | Intertidal extent | `intertidal` | chain 1–3 → yearly maps + area (km²) |
+| Intertidal elevation | `elevation` | waterline DEM (Khan et al. 2019 / pyIntertidalDEM): 0.5 contours of each scene's river mask in the intertidal zone, referenced to the water-surface profile at the image time, linear Delaunay gridding; per-pixel σ and volume above `volRefM` |
 | Intertidal lifespan | `lifespan` | `morphodynamics.lifespan_v2.run_analysis` → 1/(1 − P_II,annual), block-bootstrap CI |
 | Channel movement | `migration` | banks from the yearly maps (channel or shore edge) → `channel.metrics.compute_migration` (EDT, m/yr) between consecutive seasons |
+| Water-surface profile | `profile` | gauge levels at each image time interpolated along the channel axis (linear, nearest, cubic spline, ordinary kriging); leave-one-out RMSE per method |
 | Tide coverage | `tide` | water level at each image time (local cubic interpolation of the gauge record) vs. the gauge's range in the same season → spread, low/high-tide offsets (Bishop-Taylor et al. 2019), with a ± time-uncertainty test |
 
 **On the map (WebGIS).** Every map result is a georeferenced layer:
@@ -58,7 +60,8 @@ and reported. Gauge clocks are assumed to be Bangladesh Standard Time (UTC+6).
   "minValidFrac": 0.5, "minAshmanD": 1.0, "minScenes": 2,
   "minComponentPx": 56, "elongation": 20, "bankType": "channel",
   "overpassUTC": "04:05", "timeUncertMin": 30, "gaugeUtcOffsetH": 6,
-  "analyses": ["intertidal", "lifespan", "migration", "tide"]
+  "profileMethod": "linear", "volRefM": 0.0,
+  "analyses": ["intertidal", "elevation", "lifespan", "migration", "tide", "profile"]
 }
 ```
 

@@ -33,7 +33,7 @@
       <button class="tk-x" type="button" aria-label="Hide introduction" onclick="hideWelcome()">×</button>
       <h2>Explore how the delta changes</h2>
       <p>An interactive map of the Lower Meghna estuary. See how tidal flats and river channels have changed, using satellite images and tide-gauge records. Results appear as map layers you can step through by year and click to inspect. You don't need any GIS experience.</p>
-      <ol><li>Choose an area</li><li>Choose the years</li><li>Analysitical inventory</li></ol>
+      <ol><li>Choose an area</li><li>Choose the years</li><li>Analytical inventory</li></ol>
     </section>
 
     <div class="tk-notice" id="notice" role="alert" hidden></div>
@@ -62,15 +62,15 @@
 
     <!-- Step 3 -->
     <section class="tk-step" id="step3">
-      <h3><span class="tk-num">3</span> Analysitical inventory</h3>
+      <h3><span class="tk-num">3</span> Analytical inventory</h3>
 
       <article class="tk-q q-inter">
         <h4>Intertidal geometry: areal extent and elevation
           <button class="tk-tip" type="button" data-tip="Intertidal land floods at high tide and dries at low tide, such as mudflats and sandbars." aria-label="What is intertidal land?">?</button></h4>
-        <p>You get a map for each year and a graph of the intertidal area in km², elevation in m (meters).</p>
+        <p>You get a land / river / intertidal map and an elevation map (m) for each year, graphs of intertidal area (km²) and elevation, and the elevation uncertainty.</p>
         <div class="tk-qfoot">
           <a href="intertidal.html" target="_blank">How this is calculated</a>
-          <button class="tk-btn sm" type="button" id="btn-intertidal" onclick="submit(['intertidal'])">Show extent</button>
+          <button class="tk-btn sm" type="button" id="btn-intertidal" onclick="submit(['intertidal','elevation'])">Show extent &amp; elevation</button>
         </div>
       </article>
 
@@ -99,12 +99,22 @@
           <button class="tk-tip" type="button" data-tip="Satellites pass at about the same time of day, so they can miss the highest or lowest tides. This compares the water level at each image's time with the full range measured by the tide gauges." aria-label="About tide coverage">?</button></h4>
         <p>You get the water level at each image against the gauge's full range, and the share of the tide range the images cover per season.</p>
         <div class="tk-qfoot">
-          <a href="intertidal.html" target="_blank">How this is calculated</a>
+          <a href="water-level.html" target="_blank">How this is calculated</a>
           <button class="tk-btn sm" type="button" id="btn-tide" onclick="submit(['tide'])">Check tides</button>
         </div>
       </article>
 
-      <button class="tk-btn full" type="button" id="btn-all" onclick="submit(['intertidal','lifespan','migration','tide'])">Answer all four <span class="tk-soft">(takes longer)</span></button>
+      <article class="tk-q q-tide">
+        <h4>Water surface profile
+          <button class="tk-tip" type="button" data-tip="Water level along the channel at each image time, interpolated between the tide gauges. The accuracy of each interpolation method is tested by leaving one gauge out at a time." aria-label="About the water surface profile">?</button></h4>
+        <p>You get the water-surface profile at each image time and the RMSE of linear, nearest-neighbour, cubic-spline and kriging interpolation.</p>
+        <div class="tk-qfoot">
+          <a href="water-level.html" target="_blank">How this is calculated</a>
+          <button class="tk-btn sm" type="button" id="btn-profile" onclick="submit(['profile'])">Show profile</button>
+        </div>
+      </article>
+
+      <button class="tk-btn full" type="button" id="btn-all" onclick="submit(['intertidal','elevation','lifespan','migration','tide','profile'])">Run all analyses <span class="tk-soft">(takes longer)</span></button>
     </section>
 
     <!-- Advanced -->
@@ -156,6 +166,19 @@
           <button class="tk-tip" type="button" data-tip="Shape test, perimeter² / area. Round patches such as ponds fall below it and are removed; lower values keep more." aria-label="About elongation">?</button>
           <input type="number" id="elong" value="20" step="0.5"></label>
       </div>
+      <label class="tk-fld">Water-surface interpolation
+        <button class="tk-tip" type="button" data-tip="How the water level is interpolated between tide gauges along the channel. Used for the water surface profile and the elevation map." aria-label="About interpolation">?</button>
+        <select id="profmethod">
+          <option value="linear" selected>Linear (recommended)</option>
+          <option value="nearest">Nearest neighbour</option>
+          <option value="cubic">Cubic spline</option>
+          <option value="kriging">Ordinary kriging</option>
+        </select>
+      </label>
+      <label class="tk-fld">Volume reference level (m)
+        <button class="tk-tip" type="button" data-tip="Sediment volume is summed above this level, in the datum of the gauges (m MSL)." aria-label="About volume reference">?</button>
+        <input type="number" id="volref" value="0" step="0.1"></label>
+
       <label class="tk-fld">Channel bank used for movement
         <button class="tk-tip" type="button" data-tip="Channel edge: border of the always-wet channel (low-water bank). Shore edge: border between land and anything wet (high-water bank)." aria-label="About bank type">?</button>
         <select id="banktype">
@@ -225,11 +248,16 @@ const META = {
     'The map shows where intertidal land lasts longest. Lifespan is the expected number of years a pixel stays intertidal: 1 / (1 − P_II), where P_II is the chance it is still intertidal the next year.'],
   migration:  ['Channel movement',
     'The graph shows how fast the channel banks moved, in metres per year, between consecutive seasons. The map shows the banks of the first and last season. Rates are distances to the nearest new bank, so they are a lower bound.'],
+  elevation:  ['Intertidal elevation',
+    'Each map shows the elevation of the intertidal area in one season (m, gauge datum), from waterlines: the water edge in each image lies at the water level of that moment. The uncertainty map combines the gauge interpolation error, the image-time uncertainty and the slope. The graph shows mean elevation and sediment volume above the reference level.'],
+  profile:    ['Water surface profile',
+    'Each line is the water level along the channel at one image time, interpolated between the gauges (dots). The bar chart shows the leave-one-out RMSE of each method: lower is better.'],
   tide:       ['Tide coverage',
     'Grey boxes show the full water-level range measured by the gauge in each season; dots show the water level at each image. Spread is the share of that range the images cover. Below 50%, the intertidal area of that season is probably underestimated. Thin lines show the effect of the assumed image time.']
 };
 const DEFAULTS = {index:'fused', threshold:'otsu', season:'dry', minvalid:50, minD:1, minscenes:2,
-                  mincomp:56, elong:20, banktype:'channel', overpass:'04:05', tunc:30, gaugeutc:6};
+                  mincomp:56, elong:20, banktype:'channel', overpass:'04:05', tunc:30, gaugeutc:6,
+                  profmethod:'linear', volref:0};
 
 /* ---------- small UI helpers ---------- */
 function notify(msg, kind){
@@ -390,12 +418,13 @@ function buildSpec(analyses){
     minAshmanD:+$('minD').value, bankType:$('banktype').value,
     overpassUTC:$('overpass').value||'04:05', timeUncertMin:+$('tunc').value,
     gaugeUtcOffsetH:+$('gaugeutc').value,
+    profileMethod:$('profmethod').value, volRefM:+$('volref').value||0,
     analyses:analyses
   };
 }
 function gate(){
   const on = S.apiOK && !S.busy;
-  ['intertidal','lifespan','migration','tide','all'].forEach(k=>{ const b=$('btn-'+k); if(b) b.disabled=!on; });
+  ['intertidal','lifespan','migration','tide','profile','all'].forEach(k=>{ const b=$('btn-'+k); if(b) b.disabled=!on; });
 }
 
 /* ---------- run + results ---------- */
@@ -567,10 +596,10 @@ async function identifyAt(e){
     const j=await (await fetch(`/jobs/${S.jobId}/identify?lat=${lat}&lon=${lng}`)).json();
     if(!j.inside){ pop.setContent(`<b>${lat.toFixed(4)}° N, ${lng.toFixed(4)}° E</b><br>Outside the analysed area.`); return; }
     const rows=j.seasons.map(r=>`<tr><td>${r.year}</td><td><i class="tk-dot" style="background:${CLASS_COL[r.class]||'#ccc'}"></i>${r.class}</td>`+
-      `<td>${r.freq==null?'–':Math.round(100*r.freq)+'%'}</td><td>${r.n_images??'–'}</td></tr>`).join('');
+      `<td>${r.freq==null?'–':Math.round(100*r.freq)+'%'}</td><td>${r.n_images??'–'}</td><td>${r.elev_m==null?'–':r.elev_m.toFixed(2)}</td></tr>`).join('');
     pop.setContent(`<b>${lat.toFixed(4)}° N, ${lng.toFixed(4)}° E</b>
       <div class="tk-strip">${j.seasons.map(r=>`<i title="${r.year}: ${r.class}" style="background:${CLASS_COL[r.class]||'#ccc'}"></i>`).join('')}</div>
-      <table class="tk-pt"><tr><th>Season</th><th>State</th><th>Wet</th><th>Images</th></tr>${rows}</table>`+
+      <table class="tk-pt"><tr><th>Season</th><th>State</th><th>Wet</th><th>Images</th><th>z (m)</th></tr>${rows}</table>`+
       (j.lifespan_yr!=null?`<p>Intertidal lifespan here: <b>${j.lifespan_yr} yr</b></p>`:'')+
       `<p class="tk-soft">Wet = share of the season's images in which the pixel was water.</p>`);
   }catch(err){ pop.setContent('Could not read this pixel.'); }

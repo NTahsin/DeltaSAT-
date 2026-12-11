@@ -66,6 +66,8 @@ DEFAULTS = dict(
     gaugeUtcOffsetH=6.0,     # gauge clock = Bangladesh Standard Time (UTC+6)
     maxGaugeGapMin=180,      # max gap between gauge readings used (2-hourly logs)
     minSpread=0.5,           # spread below this = inadequate tidal sampling
+    profileMethod="linear",  # water-surface interpolation: linear|nearest|cubic|kriging
+    volRefM=0.0,             # reference level for intertidal sediment volume (m, gauge datum)
 )
 DRY_MONTHS = {11, 12, 1, 2, 3, 4}
 LAND, RIVER, INTERTIDAL, NODATA = 0, 1, 2, 255
@@ -393,7 +395,7 @@ def _overlay(tif, out_png, kind, group, label="", vrange=None):
         src_arr, crs, tfm = src.read(1), src.crs, src.transform
         tr, w, h = calculate_default_transform(crs, "EPSG:3857", src.width,
                                                src.height, *src.bounds)
-    cont = kind in ("freq", "lifespan")
+    cont = kind in ("freq", "lifespan", "elev", "sigma")
     dst = np.full((h, w), np.nan if cont else 0, "float32" if cont else "uint8")
     src_in = src_arr.astype("float32") if cont else src_arr.astype("uint8")
     nd = np.nan if cont else (0 if kind == "banks" else NODATA)
@@ -420,7 +422,7 @@ def _overlay(tif, out_png, kind, group, label="", vrange=None):
             v = dst[ok]
             vrange = tuple(np.nanpercentile(v, [2, 98])) if v.size else (0, 1)
         lo, hi = float(vrange[0]), float(vrange[1])
-        cmap = colormaps["Blues" if kind == "freq" else "viridis"]
+        cmap = colormaps[{"freq": "Blues", "elev": "cividis", "sigma": "magma_r"}.get(kind, "viridis")]
         z = np.clip((dst - lo) / max(hi - lo, 1e-9), 0, 1)
         rgba[ok] = (np.asarray(cmap(z[ok])) * 255).astype("uint8")
         rgba[ok, 3] = 225
@@ -429,7 +431,8 @@ def _overlay(tif, out_png, kind, group, label="", vrange=None):
                                for st in stops],
                   "min": round(lo * (100 if kind == "freq" else 1), 1),
                   "max": round(hi * (100 if kind == "freq" else 1), 1),
-                  "unit": "% of images wet" if kind == "freq" else "years"}
+                  "unit": {"freq": "% of images wet", "elev": "m (gauge datum)",
+                           "sigma": "m (1σ)"}.get(kind, "years")}
     Image.fromarray(rgba, "RGBA").save(out_png, optimize=True)
     left, top = tr.c, tr.f
     right, bottom = left + tr.a * w, top + tr.e * h
@@ -996,6 +999,183 @@ def _coverage(times, t0, t1, max_gap):
     return float(d[d <= max_gap].sum() / (t1 - t0))
 
 
+# --------------------------------------------------------------------------- #
+# shared: water level at the image times; along-channel water-surface profile
+# --------------------------------------------------------------------------- #
+PROFILE_METHODS = ("linear", "nearest", "cubic", "kriging")
+
+
+def _image_levels(spec, ws, log, scenes):
+    """Water level of every gauge near the ROI at every image time (local cubic
+    interpolation of the gauge record, no gap > maxGaugeGapMin bridged).
+    Columns: date, year, sensor, station, time_utc, time_source, wl_m and, when
+    the time is assumed, wl_early_m / wl_late_m at -/+ timeUncertMin."""
+    import numpy as np
+    import pandas as pd
+    import hydro
+    off = dt.timedelta(hours=float(_p(spec, "gaugeUtcOffsetH")))
+    max_gap = dt.timedelta(minutes=float(_p(spec, "maxGaugeGapMin")))
+    unc = dt.timedelta(minutes=float(_p(spec, "timeUncertMin")))
+    hh, mm = map(int, str(_p(spec, "overpassUTC")).split(":"))
+    known, _ = _scene_times(spec, log)
+    box = _roi_bbox(spec.get("roi"))
+    if box is None:                                     # whole data region
+        b = _bounds_wgs84(ws / "01_water_mask" / f"water_mask_{scenes[0]['date']}.tif")
+        box = {"w": b[0][1], "s": b[0][0], "e": b[1][1], "n": b[1][0]}
+    wl, coords = hydro.series_near(box, log=log)
+    rows = []
+    for s in scenes:
+        d = s["date"]
+        if d in known:
+            t_utc, how, du = known[d], "scene-times file", dt.timedelta(0)
+        else:
+            t_utc = dt.datetime.strptime(d, "%Y-%m-%d").replace(hour=hh, minute=mm)
+            how, du = f"nominal {hh:02d}:{mm:02d} UTC", unc
+        t_loc = pd.Timestamp(t_utc + off)
+        for st, ser in wl.items():
+            r = dict(date=d, year=int(s["season_year"]), sensor=s.get("sensor", ""),
+                     station=st, time_utc=t_utc.strftime("%Y-%m-%d %H:%M"),
+                     time_source=how, wl_m=_interp(ser, t_loc, max_gap),
+                     wl_early_m=np.nan, wl_late_m=np.nan)
+            if du:
+                r["wl_early_m"] = _interp(ser, t_loc - du, max_gap)
+                r["wl_late_m"] = _interp(ser, t_loc + du, max_gap)
+            rows.append(r)
+    return pd.DataFrame(rows), wl, coords, box
+
+
+def _station_axis(coords, crs):
+    """Along-channel distance s (m) of each gauge = projection on the first
+    principal axis of the gauge positions (as gbm_delta ChannelAxis); s = 0 at
+    the most seaward gauge, increasing upstream (north). Returns ({station: s},
+    proj) where proj(xy) maps raster-CRS coordinates to s."""
+    import numpy as np
+    from rasterio.warp import transform as warp_xy
+    x, y = warp_xy("EPSG:4326", crs, coords["lon"].tolist(), coords["lat"].tolist())
+    xy = np.c_[x, y]
+    c = xy.mean(axis=0)
+    v = np.linalg.svd(xy - c, full_matrices=False)[2][0]
+    if v[1] < 0:
+        v = -v
+    raw = (xy - c) @ v
+    o = float(raw.min())
+    return (dict(zip(coords["station_id"], raw - o)),
+            lambda P: (np.asarray(P, float) - c) @ v - o)
+
+
+def _vgm(h, c0, c1, a):
+    """Exponential semivariogram: nugget c0, partial sill c1, practical range a."""
+    import numpy as np
+    return c0 + c1 * (1.0 - np.exp(-3.0 * h / a))
+
+
+def _fit_vgm(samples):
+    """Fit _vgm to semivariances pooled over all image times (pairs of gauges)."""
+    import numpy as np
+    from scipy.optimize import curve_fit
+    h = np.concatenate([np.abs(s[:, None] - s[None, :])[np.triu_indices(len(s), 1)]
+                        for s, _ in samples])
+    g = np.concatenate([(0.5 * (z[:, None] - z[None, :]) ** 2)[np.triu_indices(len(z), 1)]
+                        for _, z in samples])
+    edges = np.unique(np.quantile(h, np.linspace(0, 1, 9)))
+    k = np.clip(np.digitize(h, edges[1:-1]), 0, max(len(edges) - 2, 0))
+    hb = np.array([h[k == i].mean() for i in np.unique(k)])
+    gb = np.array([g[k == i].mean() for i in np.unique(k)])
+    p0 = [0.0, max(gb.max(), 1e-6), max(h.max(), 1.0)]
+    try:
+        p, _ = curve_fit(_vgm, hb, gb, p0=p0, maxfev=20000,
+                         bounds=([0, 1e-9, 1.0], [np.inf, np.inf, 20 * p0[2]]))
+        return tuple(float(x) for x in p)
+    except Exception:
+        return tuple(p0)
+
+
+def _interp1d(s_obs, z_obs, s_new, method, vgm=None):
+    """1-D interpolation along the channel. Beyond the outermost gauges the end
+    value is held (linear, nearest, cubic); ordinary kriging is used as is."""
+    import numpy as np
+    s_obs, z_obs = np.asarray(s_obs, float), np.asarray(z_obs, float)
+    s_new = np.atleast_1d(np.asarray(s_new, float))
+    o = np.argsort(s_obs)                  # gauges < 1 km apart along the axis are
+    so, zo = s_obs[o], z_obs[o]            # averaged (keeps the spline well posed)
+    k = np.concatenate([[0], np.cumsum(np.diff(so) >= 1000.0)])
+    su = np.bincount(k, so) / np.bincount(k)
+    zu = np.bincount(k, zo) / np.bincount(k)
+    if len(su) == 1:
+        return np.full(s_new.shape, zu[0])
+    if method == "nearest":
+        return zu[np.abs(s_new[:, None] - su[None, :]).argmin(axis=1)]
+    if method == "kriging":
+        n = len(su)
+        A = np.ones((n + 1, n + 1))
+        A[:n, :n] = _vgm(np.abs(su[:, None] - su[None, :]), *vgm)
+        np.fill_diagonal(A[:n, :n], 0.0)
+        A[n, n] = 0.0
+        d = np.abs(su[:, None] - s_new[None, :])
+        b = np.vstack([np.where(d < 1e-6, 0.0, _vgm(d, *vgm)), np.ones((1, len(s_new)))])
+        return np.linalg.lstsq(A, b, rcond=None)[0][:n].T @ zu
+    sc = np.clip(s_new, su[0], su[-1])
+    if method == "cubic" and len(su) >= 3:
+        from scipy.interpolate import CubicSpline
+        return CubicSpline(su, zu, bc_type="natural")(sc)
+    return np.interp(sc, su, zu)
+
+
+def _loocv(samples, method, vgm):
+    """Leave-one-out errors (predicted - observed) at gauges lying between the
+    remaining gauges (interior only: no extrapolation is scored)."""
+    import numpy as np
+    out = []
+    for _, names, s, z in samples:
+        for j in range(len(s)):
+            m = np.arange(len(s)) != j
+            if m.sum() < 2 or not (s[m].min() <= s[j] <= s[m].max()):
+                continue
+            out.append((names[j], float(_interp1d(s[m], z[m], [s[j]], method, vgm)[0] - z[j])))
+    return out
+
+
+def _profile_model(spec, ws, log, api):
+    """Image times, gauge levels, channel axis, variogram and LOOCV accuracy of
+    all four interpolation methods (shared by profile and elevation)."""
+    import numpy as np
+    import pandas as pd
+    import rasterio
+    scenes = _water_mask_step(spec, ws, log, api)
+    img, wl, coords, _ = _image_levels(spec, ws, log, scenes)
+    with rasterio.open(ws / "01_water_mask" / f"water_mask_{scenes[0]['date']}.tif") as r:
+        crs = r.crs
+    has = set(img.dropna(subset=["wl_m"])["station"])          # gauges with data
+    coords = coords[coords["station_id"].isin(has)]
+    st_s, proj = _station_axis(coords, crs) if len(coords) else ({}, None)
+    samples = []
+    for d, g in img.dropna(subset=["wl_m"]).groupby("date"):
+        g = g[g["station"].isin(list(st_s))]
+        if len(g) >= 2:
+            samples.append((d, g["station"].to_numpy(),
+                            np.array([st_s[n] for n in g["station"]]),
+                            g["wl_m"].to_numpy(float)))
+    vgm = _fit_vgm([(s, z) for _, _, s, z in samples]) if samples else None
+    rows, by_st = [], []
+    for m in PROFILE_METHODS:
+        e = _loocv(samples, m, vgm)
+        err = np.array([x for _, x in e])
+        rows.append(dict(method=m, n=len(err),
+                         rmse_m=float(np.sqrt(np.mean(err ** 2))) if len(err) else np.nan,
+                         mae_m=float(np.mean(np.abs(err))) if len(err) else np.nan,
+                         bias_m=float(np.mean(err)) if len(err) else np.nan))
+        for st in sorted({n for n, _ in e}):
+            x = np.array([v for n, v in e if n == st])
+            by_st.append(dict(method=m, station=st, n=len(x),
+                              rmse_m=float(np.sqrt(np.mean(x ** 2)))))
+    method = str(_p(spec, "profileMethod")).lower()
+    if method not in PROFILE_METHODS:
+        method = "linear"
+    return dict(scenes=scenes, img=img, st_s=st_s, proj=proj, samples=samples,
+                vgm=vgm, method=method, crs=crs,
+                rmse=pd.DataFrame(rows), rmse_station=pd.DataFrame(by_st))
+
+
 def run_tide(spec, ws, log, mock):
     out = ws / "out" / "tide"; out.mkdir(parents=True, exist_ok=True)
     if mock:
@@ -1013,31 +1193,7 @@ def run_tide(spec, ws, log, mock):
     hh, mm = map(int, str(_p(spec, "overpassUTC")).split(":"))
     known, src_name = _scene_times(spec, log)
 
-    box = _roi_bbox(spec.get("roi"))
-    if box is None:                                     # whole data region
-        b = _bounds_wgs84(ws / "01_water_mask" / f"water_mask_{scenes[0]['date']}.tif")
-        box = {"w": b[0][1], "s": b[0][0], "e": b[1][1], "n": b[1][0]}
-    wl, coords = hydro.series_near(box, log=log)
-
-    img_rows = []
-    for s in scenes:
-        d = s["date"]
-        if d in known:
-            t_utc, how, du = known[d], "scene-times file", dt.timedelta(0)
-        else:
-            t_utc = dt.datetime.strptime(d, "%Y-%m-%d").replace(hour=hh, minute=mm)
-            how, du = f"nominal {hh:02d}:{mm:02d} UTC", unc
-        t_loc = pd.Timestamp(t_utc + off)
-        for st, ser in wl.items():
-            r = dict(date=d, year=int(s["season_year"]), sensor=s.get("sensor", ""),
-                     station=st, time_utc=t_utc.strftime("%Y-%m-%d %H:%M"),
-                     time_source=how, wl_m=_interp(ser, t_loc, max_gap),
-                     wl_early_m=np.nan, wl_late_m=np.nan)
-            if du:
-                r["wl_early_m"] = _interp(ser, t_loc - du, max_gap)
-                r["wl_late_m"] = _interp(ser, t_loc + du, max_gap)
-            img_rows.append(r)
-    img = pd.DataFrame(img_rows)
+    img, wl, coords, box = _image_levels(spec, ws, log, scenes)
 
     def metrics(h_img, g):
         gmin, gmax = float(g.min()), float(g.max())
@@ -1115,6 +1271,239 @@ def run_tide(spec, ws, log, mock):
 # --------------------------------------------------------------------------- #
 # map click: pixel values at a location (GIS "identify")
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# e) water-surface profile from the tide gauges
+# --------------------------------------------------------------------------- #
+def run_profile(spec, ws, log, mock):
+    out = ws / "out" / "profile"; out.mkdir(parents=True, exist_ok=True)
+    if mock:
+        return _mock(out, [("water_surface_profiles.png", "Water-surface profiles", "graph"),
+                           ("profile_rmse.png", "Interpolation accuracy (LOOCV)", "graph")])
+    import numpy as np
+    import pandas as pd
+    api = _api(); log(f"toolkit: {api.source}")
+    M = _profile_model(spec, ws, log, api)
+    if not M["samples"]:
+        return {"status": "no image time with readings at ≥ 2 gauges near the area — "
+                          "widen the area or the years.", "files": [], "layers": []}
+    m, st_s, vgm = M["method"], M["st_s"], M["vgm"]
+    year_of = {sc["date"]: int(sc["season_year"]) for sc in M["scenes"]}
+    grid = np.linspace(min(st_s.values()), max(st_s.values()), 200)
+    prof, obs = [], []
+    for d, names, s, z in M["samples"]:
+        zz = _interp1d(s, z, grid, m, vgm)
+        prof += [dict(date=d, season_year=year_of.get(d), s_km=round(g / 1e3, 3),
+                      wl_m=round(float(v), 4), method=m) for g, v in zip(grid, zz)]
+        obs += [dict(date=d, station=n, s_km=round(a / 1e3, 3), wl_m=b)
+                for n, a, b in zip(names, s, z)]
+    pd.DataFrame(prof).to_csv(out / "water_surface_profiles.csv", index=False)
+    pd.DataFrame(obs).to_csv(out / "gauge_levels_at_images.csv", index=False)
+    M["rmse"].to_csv(out / "profile_rmse.csv", index=False)
+    M["rmse_station"].to_csv(out / "profile_rmse_by_station.csv", index=False)
+    pd.DataFrame([dict(station=k, s_km=round(v / 1e3, 3)) for k, v in st_s.items()]
+                 ).sort_values("s_km").to_csv(out / "gauge_chainage.csv", index=False)
+    if vgm:
+        pd.DataFrame([dict(model="exponential", nugget_m2=vgm[0], partial_sill_m2=vgm[1],
+                           practical_range_km=vgm[2] / 1e3)]).to_csv(out / "kriging_variogram.csv",
+                                                                       index=False)
+    layers = [_render_profiles_png(pd.DataFrame(prof), pd.DataFrame(obs), st_s, m,
+                                   out / "water_surface_profiles.png"),
+              _render_rmse_png(M["rmse"], m, out / "profile_rmse.png")]
+    r = M["rmse"].set_index("method")
+    ok = r.dropna(subset=["rmse_m"])
+    best = ok["rmse_m"].idxmin() if len(ok) else None
+    sel = (f"{m} RMSE {r.loc[m, 'rmse_m']:.3f} m (n = {int(r.loc[m, 'n'])})"
+           if np.isfinite(r.loc[m, "rmse_m"]) else
+           f"{m}: no interior gauge to score (need ≥ 3 gauges)")
+    return {"status": f"ok — {len(M['samples'])} image time(s), {len(st_s)} gauge(s); "
+                      f"leave-one-out {sel}" + (f"; lowest RMSE: {best}." if best else "."),
+            "files": _collect(out, (".png", ".csv")), "layers": layers}
+
+
+def _render_profiles_png(prof, obs, st_s, method, out_png):
+    import numpy as np
+    from matplotlib import colormaps
+    plt, fig, ax = _fig(8, 4.6)
+    yrs = sorted(prof["season_year"].dropna().unique())
+    cmap = colormaps["viridis"]
+    for d, g in prof.groupby("date"):
+        y = g["season_year"].iloc[0]
+        c = cmap(yrs.index(y) / max(len(yrs) - 1, 1)) if y in yrs else "#6B7A89"
+        ax.plot(g["s_km"], g["wl_m"], color=c, lw=0.9, alpha=0.75)
+    ax.scatter(obs["s_km"], obs["wl_m"], s=14, color="#1F2933", zorder=3, label="Gauge at image time")
+    top = ax.get_ylim()[1]
+    for n, v in st_s.items():
+        ax.axvline(v / 1e3, color="#6B7A89", lw=0.5, ls=":")
+        ax.text(v / 1e3, top, n, rotation=90, fontsize=7, va="top", ha="right", color="#55626F")
+    if len(yrs) > 1:
+        sm = plt.cm.ScalarMappable(cmap=cmap, norm=plt.Normalize(min(yrs), max(yrs)))
+        cb = fig.colorbar(sm, ax=ax, pad=0.01)
+        cb.set_label("Season")
+        tk = yrs if len(yrs) <= 8 else yrs[::max(1, len(yrs) // 6)]
+        cb.set_ticks(tk); cb.set_ticklabels([str(int(t)) for t in tk])
+    ax.set_xlabel("Along-channel distance from the most seaward gauge (km)")
+    ax.set_ylabel("Water level (m, gauge datum)")
+    ax.set_title(f"Water-surface profile at each image time ({method})", fontsize=11)
+    ax.grid(alpha=.3); ax.legend(frameon=False, fontsize=8, loc="lower right")
+    return _save(plt, fig, out_png)
+
+
+def _render_rmse_png(rmse, method, out_png):
+    plt, fig, ax = _fig(6, 3.6)
+    cols = ["#C8553D" if m == method else "#6B7A89" for m in rmse["method"]]
+    ax.bar(rmse["method"], rmse["rmse_m"], color=cols)
+    for i, r in rmse.reset_index(drop=True).iterrows():
+        if r["rmse_m"] == r["rmse_m"]:
+            ax.text(i, r["rmse_m"], f"{r['rmse_m']:.3f} m\nn={int(r['n'])}", ha="center",
+                    va="bottom", fontsize=8)
+    ax.set_ylabel("RMSE (m)"); ax.grid(axis="y", alpha=.3)
+    ax.set_ylim(0, 1.25 * max(float(rmse["rmse_m"].max()), 1e-3))
+    ax.set_title("Leave-one-out RMSE at the gauges (selected method in red)", fontsize=10)
+    return _save(plt, fig, out_png)
+
+
+# --------------------------------------------------------------------------- #
+# f) intertidal elevation (waterline method)
+# --------------------------------------------------------------------------- #
+def run_elevation(spec, ws, log, mock):
+    """Waterline DEM (Khan et al., 2019, pyIntertidalDEM): each waterline is the
+    0.5 contour (marching squares) of a scene's river mask inside the season's
+    intertidal zone; every waterline point gets the water level of the
+    along-channel profile at its position and the image time; the season DEM is
+    the linear (Delaunay) interpolation of all its waterline points."""
+    out = ws / "out" / "elevation"; out.mkdir(parents=True, exist_ok=True)
+    if mock:
+        return _mock(out, [("elevation_map.png", "Intertidal elevation (map)", "map"),
+                           ("elevation_series.png", "Elevation and volume", "graph")])
+    import numpy as np
+    import pandas as pd
+    from scipy import ndimage
+    from scipy.interpolate import griddata
+    from skimage.measure import find_contours
+    api = _api(); log(f"toolkit: {api.source}")
+    det, years, _ = _chain(spec, ws, log, api)
+    M = _profile_model(spec, ws, log, api)
+    if not M["samples"]:
+        return {"status": "needs readings at ≥ 2 gauges at the image times — none near "
+                          "the area.", "files": [], "layers": []}
+    m, vgm = M["method"], M["vgm"]
+    r = M["rmse"].set_index("method")
+    sig_eta = float(r.loc[m, "rmse_m"]) if np.isfinite(r.loc[m, "rmse_m"]) else np.nan
+    img = M["img"]
+    half = (img["wl_late_m"] - img["wl_early_m"]).abs() / 2
+    sig_t = {d: (float(np.sqrt(np.nanmean(x ** 2))) if x.notna().any() else 0.0)
+             for d, x in half.groupby(img["date"])}
+    lev = {d: (s, z) for d, _, s, z in M["samples"]}
+    by_year = {}
+    for sc in M["scenes"]:
+        by_year.setdefault(int(sc["season_year"]), []).append(sc["date"])
+    zref = float(_p(spec, "volRefM"))
+    el = ws / "08_elevation"; el.mkdir(exist_ok=True)
+    rows, done = [], []
+    for y in years:
+        cls, prof = _read(det / f"intertidal_{y}.tif")
+        T = prof["transform"]
+        dom = ndimage.binary_dilation(cls == INTERTIDAL, iterations=1)
+        P_all, Z_all, St_all, n_wl = [], [], [], 0
+        for d in by_year.get(y, []):
+            rp = ws / "03_river_mask" / f"river_mask_{d}.tif"
+            if d not in lev or not rp.exists():
+                continue
+            rv, _ = _read(rp)
+            cs = find_contours((rv == 1).astype(float), 0.5, mask=rv != NODATA)
+            if not cs:
+                continue
+            P = np.vstack(cs)
+            ri = np.clip(np.round(P[:, 0]).astype(int), 0, rv.shape[0] - 1)
+            ci = np.clip(np.round(P[:, 1]).astype(int), 0, rv.shape[1] - 1)
+            P = P[dom[ri, ci]]
+            if len(P) < 10:
+                continue
+            X = T.c + (P[:, 1] + 0.5) * T.a + (P[:, 0] + 0.5) * T.b
+            Y = T.f + (P[:, 1] + 0.5) * T.d + (P[:, 0] + 0.5) * T.e
+            s_obs, z_obs = lev[d]
+            P_all.append(P)
+            Z_all.append(_interp1d(s_obs, z_obs, M["proj"](np.c_[X, Y]), m, vgm))
+            St_all.append(np.full(len(P), sig_t.get(d, 0.0)))
+            n_wl += 1
+        if n_wl < 2:
+            log(f"  season {y}: {n_wl} waterline(s) in the intertidal zone — skipped")
+            continue
+        pts = pd.DataFrame(np.vstack(P_all), columns=["r", "c"]).round(3)
+        pts["z"], pts["st"] = np.concatenate(Z_all), np.concatenate(St_all)
+        pts = pts.groupby(["r", "c"], as_index=False).min()      # as pyIntertidalDEM
+        tgt = np.argwhere(cls == INTERTIDAL).astype(float)
+        z = griddata(pts[["r", "c"]].to_numpy(), pts["z"].to_numpy(), tgt, method="linear")
+        zt = griddata(pts[["r", "c"]].to_numpy(), pts["st"].to_numpy(), tgt, method="linear")
+        E = np.full(cls.shape, np.nan, "float32")
+        St = np.full(cls.shape, np.nan, "float32")
+        ti = tgt.astype(int)
+        E[ti[:, 0], ti[:, 1]], St[ti[:, 0], ti[:, 1]] = z, zt
+        px = abs(T.a)
+        gy, gx = np.gradient(E.astype("float64"), abs(T.e), abs(T.a))
+        slope = np.hypot(gx, gy)
+        ok = np.isfinite(E)
+        slope[ok & ~np.isfinite(slope)] = np.nanmedian(slope[ok]) if np.isfinite(slope[ok]).any() else 0
+        s_pos = 0.5 * px * slope                                   # ±½ pixel waterline position
+        s_sys = np.sqrt(np.nan_to_num(sig_eta) ** 2 + np.nan_to_num(St) ** 2)
+        S = np.where(ok, np.sqrt(s_sys ** 2 + s_pos ** 2), np.nan).astype("float32")
+        _write(el / f"elevation_{y}.tif", E, prof, nodata=float("nan"))
+        _write(el / f"elev_sigma_{y}.tif", S, prof, nodata=float("nan"))
+        A = _pixel_area_m2(prof)
+        up = ok & (E > zref)
+        V = A * float(np.sum(E[up] - zref))
+        sV = A * float(np.sqrt(np.sum(s_sys[up]) ** 2 + np.sum(s_pos[up] ** 2)))
+        n_int = int((cls == INTERTIDAL).sum())
+        rows.append(dict(year=y, n_scenes=len(by_year.get(y, [])), n_waterlines=n_wl,
+                         n_points=len(pts), dem_cover_pct=round(100 * ok.sum() / max(n_int, 1), 1),
+                         z_mean_m=float(np.nanmean(E)), z_median_m=float(np.nanmedian(E)),
+                         z_p05_m=float(np.nanpercentile(E[ok], 5)),
+                         z_p95_m=float(np.nanpercentile(E[ok], 95)),
+                         sigma_wl_interp_m=sig_eta, sigma_time_m=float(np.nanmean(St[ok])),
+                         sigma_mean_m=float(np.nanmean(S[ok])), vol_ref_m=zref,
+                         volume_Mm3=V / 1e6, sigma_volume_Mm3=sV / 1e6))
+        done.append(y)
+        log(f"  season {y}: {n_wl} waterlines, {len(pts)} points, mean z "
+            f"{rows[-1]['z_mean_m']:.2f} m ± {rows[-1]['sigma_mean_m']:.2f} m")
+    if not rows:
+        return {"status": "no season had ≥ 2 waterlines in the intertidal zone.",
+                "files": [], "layers": []}
+    summ = pd.DataFrame(rows)
+    summ.to_csv(el / "elevation_summary.csv", index=False)
+    shutil.copy2(el / "elevation_summary.csv", out)
+    ov = out / "overlay"; ov.mkdir(exist_ok=True)
+    vr = (float(summ["z_p05_m"].min()), float(summ["z_p95_m"].max()))
+    layers = [_overlay(el / f"elevation_{y}.tif", ov / f"elev_{y}.png", "elev",
+                       "Intertidal elevation", y, vrange=vr) for y in done]
+    layers += [_overlay(el / f"elev_sigma_{y}.tif", ov / f"sigma_{y}.png", "sigma",
+                        "Elevation uncertainty", y) for y in done]
+    layers.append(_render_elevation_png(summ, out / "elevation_series.png", zref))
+    timing = ("" if img["time_source"].eq("scene-times file").all() else
+              " Image times are assumed; their effect is in sigma_time_m.")
+    return {"status": f"ok — {len(done)} season(s); profile {m}, σ(water level) "
+                      f"{sig_eta:.2f} m (LOOCV).{timing}",
+            "files": _collect(out, (".png", ".csv")) + _collect(el, (".tif",)),
+            "layers": layers}
+
+
+def _render_elevation_png(summ, out_png, zref):
+    plt, fig, ax = _fig(8, 4.4)
+    ax.fill_between(summ["year"], summ["z_p05_m"], summ["z_p95_m"], color="#D9A441",
+                    alpha=.25, label="5–95 % of pixels")
+    ax.errorbar(summ["year"], summ["z_mean_m"], yerr=summ["sigma_mean_m"], fmt="o-",
+                color="#0B3C5D", capsize=3, label="Mean elevation ± mean 1σ")
+    ax.set_xlabel("Season"); ax.set_ylabel("Elevation (m, gauge datum)")
+    ax2 = ax.twinx()
+    ax2.errorbar(summ["year"], summ["volume_Mm3"], yerr=summ["sigma_volume_Mm3"], fmt="s--",
+                 color="#C8553D", capsize=3, ms=4, label=f"Volume above {zref:g} m")
+    ax2.set_ylabel("Volume (10⁶ m³)", color="#C8553D")
+    h1, l1 = ax.get_legend_handles_labels(); h2, l2 = ax2.get_legend_handles_labels()
+    ax.legend(h1 + h2, l1 + l2, frameon=False, fontsize=8, loc="upper left")
+    ax.grid(alpha=.3); _int_years(ax)
+    ax.set_title("Intertidal elevation and sediment volume per season", fontsize=11)
+    return _save(plt, fig, out_png)
+
+
 def identify(job_id: str, lat: float, lon: float) -> dict:
     """Per-season class, water frequency and image count, and the lifespan,
     at one WGS84 location of a finished job."""
@@ -1144,7 +1533,9 @@ def identify(job_id: str, lat: float, lon: float) -> dict:
             continue
         fr = sample(det / f"freq_{y}.tif")
         nv = sample(det / f"nvalid_{y}.tif")
+        ev = sample(ws / "08_elevation" / f"elevation_{y}.tif")
         seasons.append({"year": y, "class": names.get(int(cl), str(cl)),
+                        "elev_m": None if ev is None or not np.isfinite(ev) else round(float(ev), 2),
                         "freq": None if fr is None or not np.isfinite(fr) else round(float(fr), 3),
                         "n_images": None if nv is None else int(nv)})
     life = sample(ws / "05_lifespan" / "lifespan_win_period_mean.tif")
@@ -1156,7 +1547,8 @@ def identify(job_id: str, lat: float, lon: float) -> dict:
 # entry point used by the job runner
 # --------------------------------------------------------------------------- #
 ANALYSES = {"intertidal": run_intertidal, "lifespan": run_lifespan,
-            "migration": run_migration, "tide": run_tide}
+            "migration": run_migration, "tide": run_tide,
+            "profile": run_profile, "elevation": run_elevation}
 
 
 def run_job(job_id: str, spec: dict, log) -> dict:

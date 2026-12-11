@@ -69,7 +69,7 @@
   <div class="hero-copy">
     <p class="eyebrow rise" style="animation-delay:.05s">Spatiotemporal delta morphodynamics</p>
     <h1 class="rise" style="animation-delay:.12s">Read the changing shape of <em>any delta</em> on Earth.</h1>
-    <p class="lead rise" style="animation-delay:.2s">Select a delta segment anywhere in the world, pull Landsat and Sentinel-2 imagery through Google Earth Engine, and analyse water, intertidal flats, and channel migration through transparent, reproducible methods.</p>
+    <p class="lead rise" style="animation-delay:.2s">Select an area of the Lower Meghna estuary in the Bengal delta, use preprocessed Landsat images and tide-gauge records, and analyse intertidal extent and elevation, lifespan, channel migration and water levels with transparent, reproducible methods.</p>
     <div class="cta rise" style="animation-delay:.28s;margin-top:30px">
       <a href="toolkit.html" class="btn">Launch toolkit →</a>
       <a href="#methods" class="btn ghost">Explore the methods</a>
@@ -80,20 +80,20 @@
 
 <div class="sources" id="data"><div class="wrap">
   <span>Built on</span>
-  <b>Google Earth Engine</b><b>Landsat 5 / 7 / 8 / 9</b><b>Sentinel-2 MSI</b><b>JRC Global Surface Water</b>
+  <b>Landsat Collection 2</b><b>Field tide gauges</b><b>Python · gbm_delta</b><b>Leaflet WebGIS</b>
 </div></div>
 
 <section class="block"><div class="wrap">
   <div class="head">
     <p class="eyebrow">How it works</p>
     <h2>From a region of interest to a time series of morphological change.</h2>
-    <p>Every step runs on open-source cloud computing — no local downloads, no per-scene processing.</p>
+    <p>Every step runs in open-source Python; every result is a map layer you can step through and inspect.</p>
   </div>
   <div class="flow">
-    <div class="step"><div class="dot">1</div><h3>Select</h3><p>Draw or import any delta segment, anywhere on the globe, and set a date range.</p></div>
-    <div class="step"><div class="dot">2</div><h3>Retrieve</h3><p>Landsat (OLI/TM) and Sentinel-2 (MSI) optical collections are filtered and composited in Earth Engine.</p></div>
-    <div class="step"><div class="dot">3</div><h3>Analyse</h3><p>Extract water and rivers, map intertidal zones, and quantify migration with documented methods.</p></div>
-    <div class="step"><div class="dot">4</div><h3>Interpret</h3><p>Inspect yearly change, transition matrices, and migration rates as maps, charts, and exports.</p></div>
+    <div class="step"><div class="dot">1</div><h3>Select</h3><p>Draw a polygon inside the data region and choose the seasons.</p></div>
+    <div class="step"><div class="dot">2</div><h3>Retrieve</h3><p>Preprocessed Landsat water-index scenes and gauge records are downloaded from the open data repository and cached.</p></div>
+    <div class="step"><div class="dot">3</div><h3>Analyse</h3><p>Map water and rivers, intertidal extent and elevation, lifespan, channel migration and water-surface profiles.</p></div>
+    <div class="step"><div class="dot">4</div><h3>Interpret</h3><p>Inspect yearly change as map layers, charts and GeoTIFF / CSV downloads, with uncertainty stated.</p></div>
   </div>
 </div></section>
 
@@ -114,43 +114,43 @@
   <div class="cap-grid">
     <div class="card">
       <span class="tag t-blue">Water &amp; river extraction</span>
-      <h3>Spectral water indices</h3>
-      <p>Delineate open water from optical imagery with normalized-difference indices, then threshold to a binary water mask.</p>
-      <div class="eqn">MNDWI = (<i class="v">Green</i> − <i class="v">SWIR</i>) / (<i class="v">Green</i> + <i class="v">SWIR</i>)<br>NDWI = (<i class="v">Green</i> − <i class="v">NIR</i>) / (<i class="v">Green</i> + <i class="v">NIR</i>)</div>
+      <h3>Fused water index &amp; Otsu</h3>
+      <p>A fused MNDWI–AWEI index is thresholded per scene with Otsu's method, after checks on valid area and histogram bimodality.</p>
+      <div class="eqn"><i class="v">I</i> = (MNDWI + AWEI) / 2 &nbsp;·&nbsp; water where <i class="v">I</i> &gt; <i class="v">t</i>*<sub>Otsu</sub></div>
       <a class="more" href="water-indices.html">Read the theory →</a>
     </div>
     <div class="card">
       <span class="tag t-blue">River extraction</span>
       <h3>Connected-component filtering</h3>
-      <p>Label the water mask into connected regions and retain the channel network, discarding spurious patches and isolated ponds by area.</p>
-      <div class="eqn">keep component <i class="v">C</i> if area(<i class="v">C</i>) ≥ <i class="v">A</i><sub>min</sub> &nbsp;∧&nbsp; <i class="v">C</i> ∈ channel set</div>
+      <p>Label the water mask into connected regions and keep large, channel-shaped bodies, discarding ponds and isolated patches.</p>
+      <div class="eqn">keep <i class="v">C</i> if <i class="v">A</i>(C) ≥ <i class="v">A</i><sub>min</sub> &nbsp;∧&nbsp; <i class="v">P</i>²/<i class="v">A</i> &gt; <i class="v">E</i></div>
       <a class="more" href="river-extraction.html">Read the theory →</a>
     </div>
     <div class="card">
-      <span class="tag t-green">Curvilinear detection</span>
-      <h3>Modified Multiscale Singularity Index</h3>
-      <p>Detect channels of any width as curvilinear structures (Isikdogan et al., 2015), yielding centerline, orientation, and width without manual masking.</p>
-      <div class="eqn">ψ(<i class="v">x,y,σ</i>) = |<i class="v">f</i><sub>0</sub>·<i class="v">f</i><sub>2</sub>| / (1 + |<i class="v">f</i><sub>1</sub>|) &nbsp;<small>over scales σ<sub>n</sub></small></div>
-      <a class="more" href="singularity-index.html">Read the theory →</a>
+      <span class="tag t-green">Water levels</span>
+      <h3>Tide range capture &amp; water-surface profile</h3>
+      <p>Compare the water level at each image with the gauge's full range, and interpolate the water surface between gauges with four methods scored by leave-one-out RMSE.</p>
+      <div class="eqn">spread = (<i class="v">h</i><sub>max</sub> − <i class="v">h</i><sub>min</sub>) / (<i class="v">H</i><sub>max</sub> − <i class="v">H</i><sub>min</sub>)</div>
+      <a class="more" href="water-level.html">Read the theory →</a>
     </div>
     <div class="card">
       <span class="tag t-sand">Intertidal mapping</span>
-      <h3>Yearly intertidal detection</h3>
-      <p>Pixels that are intermittently wet across a year are intertidal. Per-pixel water occurrence is combined with the JRC Global Surface Water layer to separate tidal flats from permanent water and land.</p>
-      <div class="eqn">occurrence = wet obs / valid obs &nbsp;—&nbsp; intertidal where 0 &lt; occurrence &lt; 1</div>
+      <h3>Intertidal extent &amp; elevation</h3>
+      <p>Pixels wet in some but not all dry-season images are intertidal. Elevation comes from waterlines, each referenced to the gauge water level at its image time.</p>
+      <div class="eqn">intertidal: 0.05 &lt; <i class="v">f</i> &lt; 0.95 &nbsp;·&nbsp; <i class="v">z</i>(waterline) = η(<i class="v">s</i>, <i class="v">t</i><sub>image</sub>)</div>
       <a class="more" href="intertidal.html">Read the theory →</a>
     </div>
     <div class="card">
       <span class="tag t-clay">Persistence</span>
       <h3>Transition matrix &amp; Markov chain</h3>
-      <p>Track how intertidal classes persist or convert year to year, and project lifespan with a first-order Markov model.</p>
-      <div class="eqn">P<sub><i class="v">ij</i></sub> = <i class="v">n</i><sub>ij</sub> / Σ<sub>j</sub> <i class="v">n</i><sub>ij</sub> &nbsp;·&nbsp; π<sub>t+1</sub> = π<sub>t</sub> P</div>
+      <p>The share of intertidal pixels still intertidal a season later gives the expected residence time, with block-bootstrap confidence intervals.</p>
+      <div class="eqn"><i class="v">L</i> = 1 / (1 − <i class="v">p</i><sub>annual</sub>), &nbsp;<i class="v">p</i><sub>annual</sub> = <i class="v">p</i><sub>Δt</sub><sup>1/Δt</sup></div>
       <a class="more" href="markov.html">Read the theory →</a>
     </div>
     <div class="card">
       <span class="tag t-clay">Channel dynamics</span>
-      <h3>Centerline &amp; bank migration</h3>
-      <p>Extract centerlines and quantify channel and bank migration rates from the lateral displacement of lines between epochs.</p>
+      <h3>Bank migration</h3>
+      <p>Bank lines of consecutive seasons are compared with a Euclidean distance transform to give bank movement in metres per year.</p>
       <div class="eqn">rate = Δposition / Δtime &nbsp;<small>(m yr⁻¹)</small></div>
       <a class="more" href="migration.html">Read the theory →</a>
     </div>
@@ -163,19 +163,19 @@
     <h2 style="font-family:"Roboto",sans-serif;font-size:clamp(1.6rem,3vw,2.15rem);letter-spacing:-.015em;margin:12px 0 6px;font-weight:700">Every process has a page of its own.</h2>
     <p style="color:var(--ink-soft)">Transparency is the point. Each method is documented with its definition, assumptions, references, and limitations.</p>
     <ul class="methods-list">
-      <li><a href="water-indices.html">Spectral water indices <em>MNDWI · NDWI</em></a></li>
-      <li><a href="river-extraction.html">Connected-component river extraction <em>morphology</em></a></li>
-      <li><a href="singularity-index.html">Modified Multiscale Singularity Index <em>Isikdogan 2015</em></a></li>
-      <li><a href="intertidal.html">Intertidal detection &amp; water occurrence <em>JRC GSW fusion</em></a></li>
-      <li><a href="markov.html">Transition matrix &amp; Markov chains <em>lifespan</em></a></li>
-      <li><a href="migration.html">Centerline, channel &amp; bank migration <em>rate estimation</em></a></li>
+      <li><a href="water-indices.html">Fused water index &amp; Otsu water mask <em>MNDWI + AWEI</em></a></li>
+      <li><a href="river-extraction.html">River mask <em>connected components</em></a></li>
+      <li><a href="intertidal.html">Intertidal extent &amp; elevation <em>waterline DEM</em></a></li>
+      <li><a href="markov.html">Intertidal lifespan <em>Markov residence time</em></a></li>
+      <li><a href="migration.html">Channel migration <em>distance transform</em></a></li>
+      <li><a href="water-level.html">Water level, tide range capture &amp; profile <em>LOOCV RMSE</em></a></li>
     </ul>
   </div>
   <div class="opencard">
-    <p class="eyebrow">Open-source cloud</p>
-    <h3>No black boxes. No local heavy lifting.</h3>
-    <p>Computation is delegated to open and cloud-based geospatial platforms, so analyses are reproducible and scale to long time series without downloading raw scenes.</p>
-    <div class="chips"><span class="chip">Earth Engine</span><span class="chip">Python / geemap</span><span class="chip">JRC GSW</span><span class="chip">Open data</span></div>
+    <p class="eyebrow">Open source</p>
+    <h3>No black boxes.</h3>
+    <p>Every analysis runs in open-source Python (gbm_delta) on an open dataset; the Landsat scenes were prepared once with the Earth Engine Python API.</p>
+    <div class="chips"><span class="chip">Python</span><span class="chip">gbm_delta</span><span class="chip">Leaflet</span><span class="chip">Open data</span></div>
   </div>
 </div></section>
 
