@@ -5,8 +5,6 @@ Nazwa Tahsin, EngD Candidate, Wageningen University and Research (WUR)
 DeltaSAT is an open-source Python WebGIS toolkit for the Lower Meghna–Tentulia estuary (Bengal delta). From Landsat images (dry seasons 1996–2018) and field tide gauges it maps intertidal land, its elevation and lifespan, channel movement and water levels. It runs in your browser; no GIS or coding is needed.
 2. Functionality
 Data included: 150 Landsat scenes of the Meghna Estuary region, containing two water index inputs for each scene. They are available at 30 m spatial resolution, with clouds masked, along with field tide-gauge records (2-hourly in the 1990s, 5-min later). Both are stored in NTahsin/Ganges-Brahmaputra-Meghna-Hydro-morpho, which can be downloaded on demand and cached. The scenes were preprocessed once with the Earth Engine Python API. The details of the indexing process can be found under the methods section.
- 
-Figure: Region of covered by deltasat currently, and type of data availability
 
  
 Analytics included: 
