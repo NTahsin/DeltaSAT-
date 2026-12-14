@@ -20,6 +20,7 @@ Locally nothing changes: `cd demo && python run.py`.
 | The page shows the server's reason when a job is refused, the queue position while waiting, and a clear message if the server restarted | `demo/toolkit.html` | Visitors know what happened |
 | `Dockerfile`, `.dockerignore` | root | One image that runs anywhere |
 | `render.yaml` | root | Render setup: Standard plan, persistent disk, settings |
+| `deploy/oracle-setup.sh` | `deploy/` | One-command install on an Ubuntu server (Oracle Cloud) |
 | `huggingface/README.md` | `huggingface/` | The Space's README with the settings Hugging Face needs |
 | `.gitignore` | root | Keeps the multi-GB `_jobs/` cache out of git |
 
@@ -112,6 +113,32 @@ scene is downloaded only once. Results also live on that disk.
 Every push to `main` on GitHub redeploys the site automatically. With a disk
 attached, Render runs one instance and the site is briefly offline during
 each deploy.
+
+## Option D — Oracle Cloud Always Free (Ubuntu server)
+
+`deploy/oracle-setup.sh` installs everything on a fresh Ubuntu server:
+Docker, DeltaSAT, the Caddy web server (automatic HTTPS when you give it a
+domain) and the satellite database (downloaded once, in the background,
+into `/opt/deltasat-data`).
+
+1. Create an Always Free *VM.Standard.A1.Flex* instance (Ubuntu 24.04,
+   2 OCPU, 12 GB) with a public IP address.
+2. In its subnet's security list, add ingress rules for TCP ports 80 and
+   443 from `0.0.0.0/0`.
+3. Connect with SSH and run:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/NTahsin/DeltaSAT-/main/deploy/oracle-setup.sh -o setup.sh
+   sudo bash setup.sh            # or: sudo bash setup.sh your.domain.org
+   ```
+
+4. Open `http://<public-ip>/toolkit.html`.
+
+Run the same command again to update to the latest code on GitHub; the data
+are kept. Useful commands: `sudo docker logs deltasat` (server log),
+`sudo tail -f /opt/deltasat-data/prefetch.log` (database download). To
+repeat a failed database download, delete
+`/opt/deltasat-data/.prefetch_started` and run the script again.
 
 ## Settings (environment variables)
 
