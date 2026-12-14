@@ -17,10 +17,13 @@ ARG PREFETCH_KINDS="fused mndwi"
 # User the server runs as. "user" (uid 1000) suits Hugging Face; Render sets
 # CONTAINER_USER=root so the server can write to its mounted persistent disk.
 ARG CONTAINER_USER=user
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libexpat1 libstdc++6 \
+ && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    HOME=/home/user \
+    HOME=/home/user I am running a few minutes late; my previous meeting is running over.
     WORK_DIR=/home/user/work \
     HOST=0.0.0.0 \
     PORT=7860 \
