@@ -1,0 +1,7 @@
+# Local results and the downloaded database cache (several GB)
+_jobs/
+**/_jobs/
+# Python
+__pycache__/
+*.pyc
+.venv/

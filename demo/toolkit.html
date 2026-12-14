@@ -349,12 +349,12 @@ async function checkApi(){
     S.apiOK=true;
     if (j.mock) setPill('warn','Demo mode: example figures only');
     else        setPill('ok','Ready');
-    $('apipill').title = j.mock ? 'The analysis package could not be loaded, so results are placeholders. See the command-line window for details.' : 'The analysis engine is running on this computer.';
+    $('apipill').title = j.mock ? 'The analysis package could not be loaded, so results are placeholders. See the server log for details.' : 'The analysis engine is running.';
     plotCoverage(); plotStations();
   }catch(e){
     S.apiOK=false;
     setPill('bad','Not connected');
-    notify('The analysis engine is not running. Open a command line in the demo folder, type `python run.py` and press Enter. The toolkit then opens in your browser.','warn');
+    notify(/^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? 'The analysis engine is not running. Open a command line in the demo folder, type `python run.py` and press Enter. The toolkit then opens in your browser.' : 'The analysis server is not responding. It may be starting up: please reload this page in a minute.','warn');
   }
   gate();
 }
@@ -457,12 +457,19 @@ async function submit(analyses){
   S.busy=true; S.analyses=analyses; gate();
   renderTabs(analyses);
   $('progress').hidden=false; S.t0=Date.now();
-  clearInterval(S.timer); S.timer=setInterval(()=>{ $('jobmeta').textContent=`Running… ${Math.round((Date.now()-S.t0)/1000)} s`; },1000);
+  S.queuePos=0;
+  clearInterval(S.timer); S.timer=setInterval(()=>{ const t=Math.round((Date.now()-S.t0)/1000); $('jobmeta').textContent= S.queuePos>0 ? `In the queue (position ${S.queuePos}): waiting for other analyses to finish… ${t} s` : `Running… ${t} s`; },1000);
   clearResultLayers();
   if(innerWidth < 980) $('results').scrollIntoView({behavior:'smooth'});
   try{
     const r=await fetch(api()+'/jobs',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(buildSpec(analyses))});
-    const j=await r.json();
+    const j=await r.json().catch(()=>({}));
+    if(!r.ok || !j.job_id){
+      const d=j.detail, msg=Array.isArray(d)?d.map(x=>x.msg).join('; '):(d||('server answered '+r.status));
+      const st=$('st_'+analyses[0]);
+      if(st){ st.className='tk-status warn'; st.textContent='Not started: '+msg; }
+      finish('Not started'); return;
+    }
     S.jobId=j.job_id; pollJob(j.job_id);
   }catch(e){
     const st=$('st_'+analyses[0]);
@@ -475,7 +482,10 @@ function finish(text){
 }
 async function pollJob(jid){
   try{
-    const j=await (await fetch(api()+'/jobs/'+jid)).json();
+    const r=await fetch(api()+'/jobs/'+jid);
+    if(r.status===404){ finish('Stopped: the server no longer has this analysis (it may have restarted). Please run it again.'); return; }
+    const j=await r.json();
+    S.queuePos=j.queue_position||0;
     (j.results?Object.entries(j.results):[]).forEach(([a,res])=>renderResult(a,res));
     if(j.status==='running'||j.status==='queued'){ setTimeout(()=>pollJob(jid),2500); return; }
     const secs=Math.round((Date.now()-S.t0)/1000);

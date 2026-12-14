@@ -38,6 +38,11 @@ FOLDERS = {
 
 CACHE = Path(os.getenv("WORK_DIR", "./_jobs")).resolve() / "_geodata"
 
+# DATA_OFFLINE=1: use only the cached GeoTIFFs and never call the GitHub API
+# (for a hosted server whose cache was filled by prefetch_data.py at build
+# time; avoids GitHub's API rate limit on shared server addresses).
+OFFLINE = os.getenv("DATA_OFFLINE", "0").strip() == "1"
+
 _HEADERS = {"User-Agent": "DeltaSAT-demo/1.0 (geotiff database fetcher)"}
 
 _COVERAGE_CACHE: dict | None = None
@@ -138,6 +143,12 @@ def fetch(kind: str, log=print, years=None) -> list[Path]:
     dest_dir = folder(kind)
     have = sorted(dest_dir.glob("*.tif")) if dest_dir.exists() else []
     have = [p for p in have if _in_years(p.name, years)]
+    if OFFLINE:
+        if not have:
+            raise RuntimeError(
+                f"no cached '{kind}' scenes for the chosen years (offline mode)"
+                " — pick years from the 'available scene years' list")
+        return have
     # Always compare with the database listing: a partly filled cache (from an
     # earlier, narrower year range) must not silently drop scenes.
     try:
@@ -174,7 +185,11 @@ def coverage(log=print) -> dict:
     out = {}
     for kind in FOLDERS:
         try:
-            entries = _list_folder(kind)
+            if OFFLINE:
+                entries = [{"name": p.name, "size": p.stat().st_size}
+                           for p in sorted(folder(kind).glob("*.tif"))]
+            else:
+                entries = _list_folder(kind)
             years = sorted({y for y in (_year_of(e["name"]) for e in entries)
                             if y is not None})
             bounds = None
