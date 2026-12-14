@@ -23,7 +23,7 @@ RUN apt-get update \
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    HOME=/home/user I am running a few minutes late; my previous meeting is running over.
+    HOME=/home/user \
     WORK_DIR=/home/user/work \
     HOST=0.0.0.0 \
     PORT=7860 \
