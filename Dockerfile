@@ -10,9 +10,13 @@
 #                   "fused mndwi" (default, ≈ 5.7 GB), "fused" (≈ 3.2 GB),
 #                   or "none" (nothing baked; data is downloaded on demand —
 #                   then also run with -e DATA_OFFLINE=0)
+#   CONTAINER_USER  "user" (default) or "root" (Render, persistent disk)
 FROM python:3.12-slim
 
 ARG PREFETCH_KINDS="fused mndwi"
+# User the server runs as. "user" (uid 1000) suits Hugging Face; Render sets
+# CONTAINER_USER=root so the server can write to its mounted persistent disk.
+ARG CONTAINER_USER=user
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -35,7 +39,7 @@ COPY demo/requirements.txt demo/requirements.txt
 RUN pip install -r demo/requirements.txt
 
 COPY --chown=user . .
-USER user
+USER ${CONTAINER_USER}
 WORKDIR /home/user/app/demo
 
 # Bake the database into the image: visitors never wait for downloads and

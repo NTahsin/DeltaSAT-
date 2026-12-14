@@ -1,0 +1,37 @@
+# Render Blueprint for the DeltaSAT WebGIS toolkit. See DEPLOY.md (Option C).
+# Render builds the Dockerfile and passes these variables to the build as
+# build arguments as well, so PREFETCH_KINDS=none skips baking the 5.7 GB
+# database into the image: scenes are downloaded on demand instead and kept
+# on the persistent disk, so each scene is downloaded only once.
+services:
+  - type: web
+    name: deltasat
+    runtime: docker
+    plan: standard            # 2 GB RAM, 1 CPU; 512 MB plans are too small
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: WORK_DIR
+        value: /var/data/deltasat
+      - key: DATA_OFFLINE
+        value: "0"
+      - key: PREFETCH_KINDS
+        value: none
+      - key: CONTAINER_USER
+        value: root
+      - key: MAX_CONCURRENT_JOBS
+        value: "1"
+      - key: MAX_QUEUED_JOBS
+        value: "10"
+      - key: JOB_TTL_HOURS
+        value: "24"
+      - key: GITHUB_TOKEN    # read-only GitHub token; entered in the dashboard
+        sync: false
+    disk:
+      name: deltasat-data
+      mountPath: /var/data
+      sizeGB: 10

@@ -19,6 +19,7 @@ Locally nothing changes: `cd demo && python run.py`.
 | `HOST` setting; no browser is opened on a server; one worker | `demo/run.py` | A server must listen on `0.0.0.0` |
 | The page shows the server's reason when a job is refused, the queue position while waiting, and a clear message if the server restarted | `demo/toolkit.html` | Visitors know what happened |
 | `Dockerfile`, `.dockerignore` | root | One image that runs anywhere |
+| `render.yaml` | root | Render setup: Standard plan, persistent disk, settings |
 | `huggingface/README.md` | `huggingface/` | The Space's README with the settings Hugging Face needs |
 | `.gitignore` | root | Keeps the multi-GB `_jobs/` cache out of git |
 
@@ -84,6 +85,34 @@ Caddy: `caddy reverse-proxy --from deltasat.example.org --to localhost:7860`.
 To update the code or data: `git pull`, then build and run again. With
 `DATA_OFFLINE=1`, new scenes in the database appear only after a rebuild.
 
+## Option C — Render
+
+`render.yaml` in the repository root sets everything up. It uses the
+*Standard* plan (2 GB RAM, 1 CPU): the 512 MB plans, including the free
+one, are below the ≈ 670 MB the example job needs, and free services cannot
+attach a disk. Check Render's current prices before you start.
+
+Instead of baking the database into the image, Render downloads scenes when
+a job first needs them and keeps them on a 10 GB persistent disk, so each
+scene is downloaded only once. Results also live on that disk.
+
+1. Sign in at render.com with GitHub and allow Render to read the
+   `DeltaSAT-` repository.
+2. **New → Blueprint** → choose `DeltaSAT-` → Render reads `render.yaml`.
+3. When asked for `GITHUB_TOKEN`, paste a GitHub fine-grained token with
+   read-only access to public repositories, then **Apply**.
+4. Wait for the first deploy (the log ends with `Uvicorn running on
+   http://0.0.0.0:10000`), then open
+   `https://deltasat.onrender.com/toolkit.html` (Render shows the exact
+   address at the top of the service page).
+5. Optional, so the first visitors don't wait for downloads: open the
+   service's **Shell** tab and run
+   `cd /home/user/app/demo && python prefetch_data.py`.
+
+Every push to `main` on GitHub redeploys the site automatically. With a disk
+attached, Render runs one instance and the site is briefly offline during
+each deploy.
+
 ## Settings (environment variables)
 
 | Variable | Default in image | Meaning |
@@ -94,6 +123,7 @@ To update the code or data: `git pull`, then build and run again. With
 | `MAX_ROI_KM2` | 0 (off) | Largest drawn area. When set, *Use whole region* is refused |
 | `MAX_SEASONS` | 0 (off) | Longest year range per job |
 | `DATA_OFFLINE` | 1 | 1 = cached database only; 0 = check GitHub and download what is missing |
+| `CONTAINER_USER` | `user` | Build setting: `root` on Render so the server can write to the disk |
 | `ALLOWED_ORIGINS` | `*` | Other websites allowed to call the API, comma-separated |
 | `MOCK_MODE` | 0 | 1 = placeholder figures only |
 | `GITHUB_TOKEN` | unset | Build secret used while downloading the database (and at run time with `DATA_OFFLINE=0`). Avoids GitHub's rate limit. Set it as a secret, never in a file |
